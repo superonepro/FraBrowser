@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="UTF-8"><title>Nuova scheda</title>
+<style>
+*{box-sizing:border-box;margin:0;font-family:'Segoe UI',Roboto,system-ui,Arial,sans-serif}
+:root{
+ --bg:#202124; --text:#e8eaed; --muted:#9aa0a6; --circle:#35363a;
+ --hover:rgba(232,234,237,.08); --pill:#303134; --pill-border:#5f6368;
+ --shadow:rgba(0,0,0,.5); --panel:#292a2d; --border:#3c4043;
+ --ease:cubic-bezier(.2,.8,.25,1); --spring:cubic-bezier(.2,1.4,.4,1);
+}
+body.light{
+ --bg:#ffffff; --text:#202124; --muted:#5f6368; --circle:#f1f3f4;
+ --hover:rgba(32,33,36,.06); --pill:#ffffff; --pill-border:#dadce0;
+ --shadow:rgba(60,64,67,.28); --panel:#ffffff; --border:#dadce0;
+}
+body{
+ background:
+  radial-gradient(rgba(232,234,237,.045) 1px,transparent 1.4px),
+  radial-gradient(1100px 620px at 50% -12%,#34363a 0%,#26272a 46%,#202124 78%);
+ background-size:26px 26px,100% 100%;
+ color:var(--text);height:100vh;display:flex;flex-direction:column;
+ align-items:center;justify-content:center;gap:30px;overflow:hidden;
+ transition:background-color .3s ease,color .3s ease}
+body.light{
+ background:
+  radial-gradient(rgba(32,33,36,.05) 1px,transparent 1.4px),
+  radial-gradient(1100px 620px at 50% -12%,#ffffff 0%,#f4f5f7 52%,#e9ebee 100%);
+ background-size:26px 26px,100% 100%}
+@keyframes rise{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.92) translateY(8px)}to{opacity:1;transform:none}}
+.rise{animation:rise .55s var(--ease) both;animation-delay:var(--d,0s)}
+/* --- Logo --- */
+.logo-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
+.logo-mark{width:76px;height:76px;border-radius:22px;display:flex;align-items:center;justify-content:center;
+ background:linear-gradient(145deg,#4a4d51,#2b2c2f);
+ box-shadow:0 10px 28px var(--shadow),inset 0 1px 0 rgba(255,255,255,.14);
+ transition:transform .35s var(--spring)}
+.logo-mark:hover{transform:translateY(-3px) rotate(-3deg) scale(1.04)}
+body.light .logo-mark{background:linear-gradient(145deg,#5f6368,#3c4043)}
+.logo-mark svg{width:44px;height:44px}
+.logo{font-size:56px;font-weight:500;letter-spacing:-1.5px;line-height:1}
+.logo span{color:var(--muted)}
+/* --- Saluto --- */
+#greeting{text-align:center;transition:opacity .3s ease}
+#greeting .hello{font-size:21px;font-weight:500}
+#greeting .when{color:var(--muted);font-size:14px;margin-top:5px;text-transform:capitalize}
+#greeting .clock{font-variant-numeric:tabular-nums}
+/* --- Ricerca --- */
+#search{display:flex;align-items:center;gap:12px;width:min(580px,88vw);height:52px;
+ background:var(--pill);border:1px solid transparent;border-radius:28px;padding:0 22px;
+ box-shadow:0 2px 8px var(--shadow);
+ transition:box-shadow .28s var(--ease),transform .28s var(--ease),border-color .25s ease,background-color .3s ease}
+#search:hover{box-shadow:0 4px 16px var(--shadow);transform:translateY(-1px)}
+#search:focus-within{border-color:var(--pill-border);box-shadow:0 8px 28px var(--shadow);transform:scale(1.015)}
+#search svg{width:20px;height:20px;fill:var(--muted);flex:none;transition:transform .25s var(--spring)}
+#search:focus-within svg{transform:scale(1.15)}
+#q{flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:16px;min-width:0}
+#q::placeholder{color:var(--muted)}
+/* --- Scorciatoie --- */
+#shortcuts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:720px;
+ transition:opacity .3s ease}
+.tile{position:relative;width:104px;padding:16px 4px 12px;border-radius:14px;display:flex;
+ flex-direction:column;align-items:center;gap:11px;color:inherit;text-decoration:none;font-size:13px;
+ cursor:pointer;transition:background-color .18s ease,transform .22s var(--spring)}
+.tile:hover{background:var(--hover);transform:translateY(-4px)}
+.tile:active{transform:translateY(-1px) scale(.96)}
+.circle{position:relative;width:56px;height:56px;border-radius:50%;background:var(--circle);
+ display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;
+ box-shadow:0 3px 10px var(--shadow);transition:transform .25s var(--spring),box-shadow .25s ease;
+ overflow:hidden;flex:none}
+.tile:hover .circle{transform:scale(1.09);box-shadow:0 8px 20px var(--shadow)}
+.circle img{position:absolute;inset:0;margin:auto;width:28px;height:28px;object-fit:contain}
+.circle .plus{font-size:28px;font-weight:400;color:var(--muted);transition:transform .3s var(--spring),color .2s ease}
+.tile:hover .plus{transform:rotate(90deg);color:var(--text)}
+.tile .name{max-width:96px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .remove{position:absolute;top:6px;right:10px;width:20px;height:20px;border-radius:50%;
+ border:none;background:var(--circle);color:var(--muted);cursor:pointer;font-size:13px;line-height:1;
+ display:flex;align-items:center;justify-content:center;opacity:0;transform:scale(.7);
+ transition:opacity .18s ease,transform .2s var(--spring),color .15s ease;z-index:2}
+.tile:hover .remove{opacity:1;transform:scale(1)}
+.tile .remove:hover{color:var(--text)}
+.hidden-sec{display:none!important}
+/* --- Personalizza --- */
+#customizeBtn{position:fixed;right:20px;bottom:20px;display:flex;align-items:center;gap:8px;
+ background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:22px;
+ padding:10px 18px;font-size:13.5px;cursor:pointer;box-shadow:0 4px 16px var(--shadow);
+ transition:transform .2s var(--spring),box-shadow .25s ease,background-color .2s ease}
+#customizeBtn:hover{transform:translateY(-2px);box-shadow:0 8px 24px var(--shadow)}
+#customizeBtn:active{transform:scale(.95)}
+#customizeBtn svg{width:15px;height:15px;fill:currentColor}
+#customizePanel{position:fixed;right:20px;bottom:72px;width:280px;background:var(--panel);
+ border:1px solid var(--border);border-radius:16px;box-shadow:0 12px 36px var(--shadow);
+ padding:18px;z-index:10;opacity:0;visibility:hidden;transform:translateY(10px) scale(.97);
+ transform-origin:bottom right;pointer-events:none;
+ transition:opacity .22s ease,transform .24s var(--spring),visibility 0s linear .24s}
+#customizePanel.open{opacity:1;visibility:visible;transform:none;pointer-events:auto;
+ transition:opacity .22s ease,transform .24s var(--spring)}
+#customizePanel h3{font-size:15px;font-weight:500;margin-bottom:14px}
+.pref-row{display:flex;align-items:center;justify-content:space-between;padding:9px 0;font-size:14px}
+.switch{position:relative;width:40px;height:22px;flex:none;cursor:pointer}
+.switch input{opacity:0;width:0;height:0;position:absolute}
+.switch .track{position:absolute;inset:0;border-radius:12px;background:var(--circle);
+ border:1px solid var(--border);transition:background-color .22s ease}
+.switch .thumb{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;
+ background:var(--muted);transition:transform .24s var(--spring),background-color .22s ease}
+.switch input:checked~.track{background:var(--text)}
+.switch input:checked~.thumb{transform:translateX(18px);background:var(--bg)}
+/* --- Modale aggiungi scorciatoia --- */
+#overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:20;display:flex;
+ align-items:center;justify-content:center;opacity:0;visibility:hidden;
+ transition:opacity .22s ease,visibility 0s linear .22s}
+#overlay.open{opacity:1;visibility:visible;transition:opacity .22s ease}
+.modal{width:min(380px,90vw);background:var(--panel);border:1px solid var(--border);
+ border-radius:18px;box-shadow:0 18px 48px var(--shadow);padding:24px}
+#overlay.open .modal{animation:pop .3s var(--spring) both}
+.modal h3{font-size:17px;font-weight:500;margin-bottom:18px}
+.modal label{display:block;font-size:12.5px;color:var(--muted);margin:0 0 6px 2px}
+.modal input{width:100%;background:var(--pill);color:var(--text);border:1px solid var(--border);
+ border-radius:10px;padding:11px 13px;font-size:14px;outline:none;margin-bottom:16px;
+ transition:border-color .2s ease,box-shadow .22s var(--ease)}
+.modal input:focus{border-color:var(--muted);box-shadow:0 0 0 3px var(--hover)}
+.modal .actions{display:flex;justify-content:flex-end;gap:10px;margin-top:4px}
+.btn{background:transparent;color:var(--text);border:1px solid var(--border);padding:9px 20px;
+ border-radius:20px;cursor:pointer;font-size:13.5px;
+ transition:background-color .15s ease,transform .12s ease}
+.btn:hover{background:var(--hover)}
+.btn:active{transform:scale(.94)}
+.btn.primary{background:var(--text);color:var(--bg);border-color:transparent;font-weight:500}
+@media (prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+</style></head><body>
+<div class="logo-wrap rise" style="--d:.02s">
+ <div class="logo-mark">
+  <svg viewBox="0 0 48 48" fill="none">
+   <circle cx="24" cy="24" r="17" stroke="#e8eaed" stroke-width="3"/>
+   <path d="M24 7c5 5 5 29 0 34M24 7c-5 5-5 29 0 34M8.5 17h31M8.5 31h31"
+    stroke="#9aa0a6" stroke-width="2.4" stroke-linecap="round"/>
+  </svg>
+ </div>
+ <div class="logo">Fra<span>Browser</span></div>
+</div>
+
+<div id="greeting" class="rise" style="--d:.12s">
+ <div class="hello" id="hello">Ciao, Valerio</div>
+ <div class="when"><span id="dateLine"></span> · <span class="clock" id="clock"></span></div>
+</div>
+
+<form id="search" class="rise" style="--d:.22s" autocomplete="off">
+ <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+ <input id="q" placeholder="Cerca o scrivi un indirizzo" spellcheck="false">
+</form>
+
+<div id="shortcuts" class="rise" style="--d:.32s">
+ <a class="tile" href="https://www.youtube.com"><div class="circle"><span>Y</span></div><span class="name">YouTube</span></a>
+ <a class="tile" href="https://www.google.com"><div class="circle"><span>G</span></div><span class="name">Google</span></a>
+ <a class="tile" href="https://github.com"><div class="circle"><span>G</span></div><span class="name">GitHub</span></a>
+ <a class="tile" href="https://www.roblox.com"><div class="circle"><span>R</span></div><span class="name">Roblox</span></a>
+</div>
+
+<button id="customizeBtn" class="rise" style="--d:.45s">
+ <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+ Personalizza
+</button>
+<div id="customizePanel">
+ <h3>Personalizza Nuova scheda</h3>
+ <div class="pref-row"><span>Saluto e data</span>
+  <label class="switch"><input type="checkbox" id="prefGreeting"><span class="track"></span><span class="thumb"></span></label></div>
+ <div class="pref-row"><span>Scorciatoie</span>
+  <label class="switch"><input type="checkbox" id="prefShortcuts"><span class="track"></span><span class="thumb"></span></label></div>
+</div>
+
+<div id="overlay">
+ <div class="modal">
+  <h3>Aggiungi scorciatoia</h3>
+  <label for="scName">Nome</label>
+  <input id="scName" placeholder="Es. Twitch" spellcheck="false">
+  <label for="scUrl">Indirizzo</label>
+  <input id="scUrl" placeholder="Es. twitch.tv" spellcheck="false">
+  <div class="actions">
+   <button class="btn" id="scCancel">Annulla</button>
+   <button class="btn primary" id="scAdd">Aggiungi</button>
+  </div>
+ </div>
+</div>
+
+<script>
+const params=new URLSearchParams(location.search);
+if(params.get('theme')==='light')document.body.classList.add('light');
+const ENGINES={
+ google:q=>'https://www.google.com/search?q='+encodeURIComponent(q),
+ bing:q=>'https://www.bing.com/search?q='+encodeURIComponent(q),
+ duckduckgo:q=>'https://duckduckgo.com/?q='+encodeURIComponent(q),
+ brave:q=>'https://search.brave.com/search?q='+encodeURIComponent(q)
+};
+const engine=ENGINES[params.get('engine')]||ENGINES.google;
+/* --- Saluto, data, orologio --- */
+function updateGreeting(){
+ const now=new Date(),h=now.getHours();
+ const hello=h<6?'Buonanotte':h<13?'Buongiorno':h<18?'Buon pomeriggio':'Buonasera';
+ document.getElementById('hello').textContent=hello+', Valerio';
+ document.getElementById('dateLine').textContent=
+  now.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+ document.getElementById('clock').textContent=
+  now.toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'});
+}
+updateGreeting();setInterval(updateGreeting,20000);
+/* --- Ricerca --- */
+document.getElementById('search').addEventListener('submit',e=>{
+ e.preventDefault();
+ const v=document.getElementById('q').value.trim();if(!v)return;
+ if(/^https?:\/\//i.test(v))location.href=v;
+ else if(/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(v)&&!v.includes(' '))location.href='https://'+v;
+ else location.href=engine(v);
+});
+document.getElementById('q').focus();
+/* --- Scorciatoie --- */
+const DEFAULTS=[
+ {name:'YouTube',url:'https://www.youtube.com'},
+ {name:'Google',url:'https://www.google.com'},
+ {name:'GitHub',url:'https://github.com'},
+ {name:'Roblox',url:'https://www.roblox.com'}
+];
+const store={
+ get(k,fallback){try{const v=localStorage.getItem(k);
+  return v?JSON.parse(v):fallback}catch(e){return fallback}},
+ set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+};
+let custom=store.get('fb-shortcuts',[]);
+if(!Array.isArray(custom))custom=[];
+function faviconUrl(url){
+ try{return 'https://www.google.com/s2/favicons?domain='+
+  encodeURIComponent(new URL(url).hostname)+'&sz=64'}catch(e){return ''}
+}
+function tileEl(item,isCustom,index){
+ const a=document.createElement('a');
+ a.className='tile rise';a.href=item.url;
+ a.style.setProperty('--d',(0.34+index*0.06)+'s');
+ const circle=document.createElement('div');circle.className='circle';
+ const initial=document.createElement('span');
+ initial.textContent=(item.name||'?').trim().charAt(0).toUpperCase()||'?';
+ circle.appendChild(initial);
+ const fav=faviconUrl(item.url);
+ if(fav){const img=document.createElement('img');img.src=fav;img.alt='';
+  img.onerror=()=>img.remove();circle.appendChild(img);}
+ const name=document.createElement('span');name.className='name';name.textContent=item.name;
+ a.append(circle,name);
+ if(isCustom){
+  const rm=document.createElement('button');rm.className='remove';rm.textContent='\u00d7';
+  rm.title='Rimuovi scorciatoia';
+  rm.onclick=e=>{e.preventDefault();e.stopPropagation();
+   custom=custom.filter(c=>!(c.name===item.name&&c.url===item.url));
+   store.set('fb-shortcuts',custom);renderShortcuts();};
+  a.appendChild(rm);
+ }
+ return a;
+}
+function renderShortcuts(){
+ const wrap=document.getElementById('shortcuts');
+ wrap.innerHTML='';
+ let i=0;
+ DEFAULTS.forEach(d=>wrap.appendChild(tileEl(d,false,i++)));
+ custom.forEach(c=>wrap.appendChild(tileEl(c,true,i++)));
+ const add=document.createElement('div');
+ add.className='tile rise';add.style.setProperty('--d',(0.34+i*0.06)+'s');
+ add.innerHTML='<div class="circle"><span class="plus">+</span></div>'+
+  '<span class="name">Aggiungi</span>';
+ add.onclick=openModal;
+ wrap.appendChild(add);
+}
+/* --- Modale aggiungi --- */
+const overlay=document.getElementById('overlay');
+function openModal(){
+ overlay.classList.add('open');
+ document.getElementById('scName').value='';
+ document.getElementById('scUrl').value='';
+ setTimeout(()=>document.getElementById('scName').focus(),80);
+}
+function closeModal(){overlay.classList.remove('open')}
+document.getElementById('scCancel').onclick=closeModal;
+overlay.addEventListener('click',e=>{if(e.target===overlay)closeModal()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){closeModal();
+ document.getElementById('customizePanel').classList.remove('open')}});
+function addShortcut(){
+ let name=document.getElementById('scName').value.trim();
+ let url=document.getElementById('scUrl').value.trim();
+ if(!url)return;
+ if(!/^https?:\/\//i.test(url))url='https://'+url;
+ if(!name){try{name=new URL(url).hostname.replace(/^www\./,'')}catch(e){name=url}}
+ custom.push({name,url});
+ store.set('fb-shortcuts',custom);
+ closeModal();renderShortcuts();
+}
+document.getElementById('scAdd').onclick=addShortcut;
+['scName','scUrl'].forEach(id=>{
+ document.getElementById(id).addEventListener('keydown',e=>{
+  if(e.key==='Enter')addShortcut()});
+});
+/* --- Personalizza --- */
+let prefs=Object.assign({greeting:true,shortcuts:true},
+ store.get('fb-newtab-prefs',{}));
+function applyPrefs(){
+ document.getElementById('greeting').classList.toggle('hidden-sec',!prefs.greeting);
+ document.getElementById('shortcuts').classList.toggle('hidden-sec',!prefs.shortcuts);
+ document.getElementById('prefGreeting').checked=!!prefs.greeting;
+ document.getElementById('prefShortcuts').checked=!!prefs.shortcuts;
+}
+document.getElementById('customizeBtn').onclick=e=>{
+ e.stopPropagation();
+ document.getElementById('customizePanel').classList.toggle('open');
+};
+document.addEventListener('click',e=>{
+ const p=document.getElementById('customizePanel');
+ if(p.classList.contains('open')&&!p.contains(e.target))p.classList.remove('open');
+});
+document.getElementById('prefGreeting').onchange=e=>{
+ prefs.greeting=e.target.checked;store.set('fb-newtab-prefs',prefs);applyPrefs();};
+document.getElementById('prefShortcuts').onchange=e=>{
+ prefs.shortcuts=e.target.checked;store.set('fb-newtab-prefs',prefs);applyPrefs();};
+renderShortcuts();
+applyPrefs();
+</script></body></html>

@@ -1,0 +1,9 @@
+FraBrowser-Windows.zip
+native/embedded.h
+native/assets/
+webview2/
+dist/
+dist-native/
+*.exe
+*.dll
+*.old

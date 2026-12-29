@@ -1,0 +1,1271 @@
+<!DOCTYPE html>
+<html lang="it"><head><meta charset="UTF-8"><title>FraBrowser</title>
+<style>
+:root{
+ --strip:#202124; --toolbar:#35363a; --tab-active:#35363a; --tab-hover:#292a2d;
+ --pill:#4a4d51; --pill-focus:#202124; --text:#e8eaed; --muted:#9aa0a6;
+ --hover:rgba(232,234,237,.10); --border:#5f6368; --panel:#292a2d;
+ --card:#292a2d; --input:#202124; --accent:#e8eaed; --shadow:rgba(0,0,0,.55);
+ --ease:cubic-bezier(.2,.8,.25,1); --spring:cubic-bezier(.2,1.4,.4,1);
+}
+body.light{
+ --strip:#dee1e6; --toolbar:#ffffff; --tab-active:#ffffff; --tab-hover:#eef0f2;
+ --pill:#f1f3f4; --pill-focus:#ffffff; --text:#202124; --muted:#5f6368;
+ --hover:rgba(32,33,36,.08); --border:#dadce0; --panel:#ffffff;
+ --card:#ffffff; --input:#f1f3f4; --accent:#444746; --shadow:rgba(60,64,67,.30);
+}
+*{box-sizing:border-box;margin:0;padding:0;font-family:'Segoe UI',Roboto,system-ui,Arial,sans-serif}
+body{background:var(--strip);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;font-size:13px;
+ transition:background-color .3s ease,color .3s ease}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes loadslide{0%{left:-40%}55%{left:35%}100%{left:100%}}
+@keyframes starpop{0%{transform:scale(1) rotate(0)}40%{transform:scale(1.45) rotate(18deg)}100%{transform:scale(1) rotate(0)}}
+/* --- Barra schede stile Chrome --- */
+#tabs{display:flex;align-items:flex-end;gap:2px;padding:8px 8px 0;background:var(--strip);overflow-x:auto;scrollbar-width:none;min-height:42px;
+ transition:background-color .3s ease}
+#tabs::-webkit-scrollbar{display:none}
+.tab{position:relative;display:flex;align-items:center;gap:8px;background:transparent;color:var(--muted);
+ padding:0 10px;height:34px;border-radius:8px 8px 0 0;min-width:120px;max-width:232px;flex:1 1 180px;
+ cursor:pointer;font-size:12.5px;white-space:nowrap;user-select:none;overflow:hidden;opacity:1;
+ transition:background-color .18s ease,color .18s ease,max-width .24s var(--ease),
+  min-width .24s var(--ease),flex-basis .24s var(--ease),padding .24s var(--ease),opacity .18s ease}
+.tab:hover{background:var(--tab-hover)}
+.tab.active{background:var(--tab-active);color:var(--text)}
+.tab.entering,.tab.closing{max-width:0;min-width:0;flex-basis:0;padding-left:0;padding-right:0;opacity:0}
+.tab .fav{width:16px;height:16px;flex:none;display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--muted)}
+.tab .fav img{width:16px;height:16px;border-radius:2px;animation:rise .25s var(--ease) both}
+.tab .spinner{width:14px;height:14px;border-radius:50%;border:2px solid var(--hover);
+ border-top-color:var(--text);animation:spin .7s linear infinite;flex:none}
+.tab .t{flex:1;overflow:hidden;text-overflow:ellipsis}
+.tab .x{border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:13px;
+ width:20px;height:20px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;line-height:1;
+ opacity:.7;transition:background-color .15s ease,color .15s ease,opacity .15s ease,transform .12s ease}
+.tab:hover .x{opacity:1}
+.tab .x:hover{background:var(--hover);color:var(--text)}
+.tab .x:active{transform:scale(.82)}
+#newtab{background:transparent;color:var(--text);border:none;width:28px;height:28px;border-radius:50%;
+ font-size:18px;cursor:pointer;flex:none;margin:0 2px 3px;display:flex;align-items:center;justify-content:center;
+ transition:background-color .15s ease,transform .25s var(--spring)}
+#newtab:hover{background:var(--hover);transform:rotate(90deg)}
+#newtab:active{transform:rotate(90deg) scale(.85)}
+/* --- Barra strumenti --- */
+#toolbar{display:flex;align-items:center;gap:2px;padding:6px 8px;background:var(--toolbar);
+ transition:background-color .3s ease}
+.navbtn{background:transparent;border:none;color:var(--text);width:32px;height:32px;border-radius:50%;
+ cursor:pointer;flex:none;display:flex;align-items:center;justify-content:center;
+ transition:background-color .15s ease,opacity .2s ease,transform .12s ease,color .2s ease}
+.navbtn svg{width:18px;height:18px;fill:currentColor}
+.navbtn:hover:not(:disabled){background:var(--hover)}
+.navbtn:active:not(:disabled){transform:scale(.86)}
+.navbtn:disabled{opacity:.35;cursor:default}
+#reload.loading svg{animation:spin .8s linear infinite}
+#omni{flex:1;display:flex;align-items:center;gap:6px;background:var(--pill);border:1px solid transparent;
+ border-radius:24px;padding:0 8px 0 14px;height:36px;margin:0 6px;min-width:0;
+ transition:background-color .22s ease,border-color .22s ease,box-shadow .25s var(--ease),transform .22s var(--ease)}
+#omni:hover{box-shadow:0 1px 4px var(--shadow)}
+#omni:focus-within{background:var(--pill-focus);border-color:var(--border);
+ box-shadow:0 2px 12px var(--shadow);transform:scale(1.004)}
+#lock{display:flex;align-items:center;color:var(--muted);flex:none;opacity:1;transition:opacity .25s ease}
+#lock svg{width:14px;height:14px;fill:currentColor}
+#address{flex:1;background:transparent;border:none;color:var(--text);font-size:13.5px;outline:none;min-width:0}
+#address::placeholder{color:var(--muted)}
+#star{width:28px;height:28px}
+#star.on{color:#f9ab00}
+#star.on svg{fill:#f9ab00}
+#star.pop svg{animation:starpop .38s var(--spring)}
+/* --- Indicatore caricamento --- */
+#loadbar{position:absolute;top:-2px;left:0;right:0;height:2px;z-index:6;pointer-events:none;
+ opacity:0;transition:opacity .25s ease;overflow:hidden}
+#loadbar.on{opacity:1}
+#loadbar .bar{position:absolute;top:0;height:100%;width:40%;border-radius:2px;
+ background:linear-gradient(90deg,transparent,var(--text),transparent);
+ animation:loadslide 1.15s var(--ease) infinite}
+/* --- Viste --- */
+#views{flex:1;position:relative;background:var(--toolbar);transition:background-color .3s ease}
+/* Schede native WebView2: controller figlio sotto la toolbar, posizionato
+   dal nativo in base al layout inviato dal JS; #views resta lo sfondo
+   per impostazioni e pannelli. */
+body.fullscreen #tabs,body.fullscreen #toolbar{display:none}
+.tab.discarded{opacity:.55}
+.tab.discarded .t{font-style:italic}
+/* --- Pannelli laterali --- */
+.panel{position:absolute;top:0;right:0;width:360px;max-width:92vw;height:100%;background:var(--panel);
+ border-left:1px solid var(--border);z-index:20;display:flex;flex-direction:column;box-shadow:-8px 0 24px var(--shadow);
+ opacity:0;visibility:hidden;transform:translateX(28px);pointer-events:none;
+ transition:opacity .24s ease,transform .26s var(--ease),visibility 0s linear .26s,background-color .3s ease}
+.panel.open{opacity:1;visibility:visible;transform:none;pointer-events:auto;
+ transition:opacity .24s ease,transform .26s var(--ease),background-color .3s ease}
+.panel h2{font-size:15px;font-weight:500;padding:16px;display:flex;justify-content:space-between;align-items:center}
+.panel h2 button{background:transparent;color:var(--accent);border:1px solid var(--border);
+ padding:6px 14px;border-radius:16px;cursor:pointer;font-size:12.5px;
+ transition:background-color .15s ease,transform .12s ease}
+.panel h2 button:hover{background:var(--hover)}
+.panel h2 button:active{transform:scale(.94)}
+.panel .list{flex:1;overflow-y:auto;padding:0 8px 12px}
+.item{display:flex;align-items:center;gap:8px;padding:10px;border-radius:8px;cursor:pointer;
+ transition:background-color .15s ease,transform .18s var(--ease)}
+.item:hover{background:var(--hover);transform:translateX(3px)}
+.item:active{transform:translateX(3px) scale(.99)}
+.panel.open .item{animation:rise .3s var(--ease) both}
+.panel.open .item:nth-child(1){animation-delay:.02s}.panel.open .item:nth-child(2){animation-delay:.05s}
+.panel.open .item:nth-child(3){animation-delay:.08s}.panel.open .item:nth-child(4){animation-delay:.11s}
+.panel.open .item:nth-child(5){animation-delay:.14s}.panel.open .item:nth-child(6){animation-delay:.17s}
+.panel.open .item:nth-child(7){animation-delay:.20s}.panel.open .item:nth-child(8){animation-delay:.23s}
+.item .info{flex:1;min-width:0}
+.item .ttl{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .url{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .del{background:transparent;border:none;color:var(--muted);cursor:pointer;font-size:15px;
+ width:24px;height:24px;border-radius:50%;transition:background-color .15s ease,color .15s ease,transform .12s ease}
+.item .del:hover{background:var(--hover);color:var(--text)}
+.item .del:active{transform:scale(.82)}
+.empty{color:var(--muted);text-align:center;padding:32px 16px;font-size:13.5px;animation:rise .3s var(--ease) both}
+/* --- Menu ⋮ --- */
+#menu{position:absolute;top:86px;right:8px;width:300px;background:var(--panel);border:1px solid var(--border);
+ border-radius:12px;box-shadow:0 8px 28px var(--shadow);z-index:30;padding:8px 0;
+ opacity:0;visibility:hidden;transform:translateY(-8px) scale(.97);transform-origin:top right;pointer-events:none;
+ transition:opacity .2s ease,transform .22s var(--spring),visibility 0s linear .22s,background-color .3s ease}
+#menu.open{opacity:1;visibility:visible;transform:none;pointer-events:auto;
+ transition:opacity .2s ease,transform .22s var(--spring),background-color .3s ease}
+.mi{display:flex;align-items:center;justify-content:space-between;padding:9px 18px;cursor:pointer;font-size:13.5px;
+ transition:background-color .14s ease,padding-left .18s var(--ease)}
+.mi:hover{background:var(--hover);padding-left:22px}
+.mi .sc{color:var(--muted);font-size:12px}
+.msep{height:1px;background:var(--border);opacity:.5;margin:6px 0}
+.mi .zoomctl{display:flex;align-items:center;gap:4px}
+.mi .zoomctl button{width:28px;height:28px;border-radius:50%;border:1px solid var(--border);
+ background:transparent;color:var(--text);cursor:pointer;font-size:15px;
+ transition:background-color .15s ease,transform .12s ease}
+.mi .zoomctl button:hover{background:var(--hover)}
+.mi .zoomctl button:active{transform:scale(.86)}
+.mi .zoomctl span{min-width:44px;text-align:center;color:var(--muted)}
+/* --- Aggiornamenti --- */
+#menuBtn{position:relative}
+#menuBtn .update-dot{position:absolute;top:2px;right:2px;width:9px;height:9px;border-radius:50%;
+ background:#fb542b;box-shadow:0 1px 4px var(--shadow);display:none}
+#menuBtn.has-update .update-dot{display:block}
+#updateProgress{height:6px;border-radius:3px;background:var(--hover);overflow:hidden;
+ margin:0 20px 14px;display:none}
+#updateProgress.show{display:block}
+#updateProgress .fill{height:100%;width:0;background:#fb542b;border-radius:3px;
+ transition:width .25s var(--ease)}
+#updateToast{position:fixed;right:18px;bottom:18px;z-index:55;max-width:340px;
+ background:var(--card);color:var(--text);border:1px solid var(--border);
+ border-radius:12px;padding:14px 16px;box-shadow:0 8px 28px var(--shadow);
+ opacity:0;transform:translateY(12px);pointer-events:none;
+ transition:opacity .25s ease,transform .3s var(--ease)}
+#updateToast.show{opacity:1;transform:none;pointer-events:auto}
+#updateToast .t{font-size:14px;font-weight:600;margin-bottom:4px}
+#updateToast .d{font-size:12.5px;color:var(--muted);margin-bottom:10px}
+#updateToast .actions{display:flex;gap:8px;justify-content:flex-end}
+.btn.primary{background:#fb542b;border-color:#fb542b;color:#fff}
+.btn.primary:hover{background:#e64a24}
+.btn:disabled{opacity:.5;cursor:default;transform:none}
+/* --- Tooltip --- */
+#tooltip{position:fixed;z-index:60;background:#3c4043;color:#e8eaed;font-size:12px;
+ padding:6px 10px;border-radius:6px;box-shadow:0 4px 14px var(--shadow);pointer-events:none;
+ opacity:0;transform:translateY(3px);transition:opacity .18s ease,transform .18s var(--ease);
+ max-width:320px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.light #tooltip{background:#202124}
+#tooltip.show{opacity:1;transform:none}
+/* --- Impostazioni --- */
+#settings{position:absolute;inset:0;background:var(--strip);z-index:15;overflow-y:auto;
+ opacity:0;visibility:hidden;transform:translateY(10px);
+ transition:opacity .24s ease,transform .26s var(--ease),visibility 0s linear .26s,background-color .3s ease}
+#settings.open{opacity:1;visibility:visible;transform:none;
+ transition:opacity .24s ease,transform .26s var(--ease),background-color .3s ease}
+.set-wrap{max-width:720px;margin:0 auto;padding:28px 20px 60px}
+.set-wrap h1{font-size:24px;font-weight:400;margin-bottom:22px}
+#settings.open .set-wrap h1{animation:rise .35s var(--ease) both}
+.set-card{background:var(--card);border:1px solid var(--border);border-radius:12px;margin-bottom:18px;overflow:hidden;
+ transition:background-color .3s ease,border-color .3s ease,box-shadow .25s ease}
+.set-card:hover{box-shadow:0 2px 10px var(--shadow)}
+#settings.open .set-card{animation:rise .4s var(--ease) both}
+#settings.open .set-card:nth-of-type(1){animation-delay:.04s}
+#settings.open .set-card:nth-of-type(2){animation-delay:.09s}
+#settings.open .set-card:nth-of-type(3){animation-delay:.14s}
+#settings.open .set-card:nth-of-type(4){animation-delay:.19s}
+#settings.open .set-card:nth-of-type(5){animation-delay:.24s}
+#settings.open .set-card:nth-of-type(6){animation-delay:.29s}
+#settings.open .set-card:nth-of-type(7){animation-delay:.34s}
+body:not(.light) .set-card{border-color:#3c4043}
+.set-card h3{font-size:13px;font-weight:500;color:var(--muted);text-transform:uppercase;letter-spacing:.6px;padding:16px 20px 4px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 20px}
+.row+.row{border-top:1px solid var(--border)}
+body:not(.light) .row+.row{border-top-color:#3c4043}
+.row .lab{font-size:14px}
+.row .desc{font-size:12.5px;color:var(--muted);margin-top:3px;max-width:420px;word-break:break-all}
+select,.txtin{background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:8px;
+ padding:8px 10px;font-size:13.5px;outline:none;min-width:190px;
+ transition:border-color .2s ease,box-shadow .22s var(--ease),background-color .3s ease}
+select:hover,.txtin:hover{border-color:var(--muted)}
+select:focus,.txtin:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--hover)}
+.radio-group{display:flex;flex-direction:column;gap:10px}
+.radio-group label{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:14px;
+ transition:transform .15s var(--ease)}
+.radio-group label:hover{transform:translateX(3px)}
+input[type=radio],input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;cursor:pointer}
+.btn{background:transparent;color:var(--accent);border:1px solid var(--border);padding:8px 18px;
+ border-radius:18px;cursor:pointer;font-size:13.5px;flex:none;
+ transition:background-color .15s ease,transform .12s ease,border-color .15s ease}
+.btn:hover{background:var(--hover);border-color:var(--muted)}
+.btn:active{transform:scale(.94)}
+.btn.danger{color:#f28b82}
+body.light .btn.danger{color:#d93025}
+#clearMsg{color:var(--muted);font-size:13px;padding:0 20px 14px;display:none}
+#clearMsg.show{display:block;animation:rise .3s var(--ease) both}
+
+/* --- Shields (adblocker stile Brave) --- */
+#shieldBtn{position:relative}
+#shieldBtn svg{transition:transform .25s var(--spring),color .2s ease}
+#shieldBtn.on{color:#fb542b}
+#shieldBtn.off{color:var(--muted);opacity:.55}
+#shieldBtn.pop svg{animation:starpop .38s var(--spring)}
+#shieldBadge{position:absolute;top:0;right:-2px;background:#fb542b;color:#fff;font-size:9.5px;
+ font-weight:700;min-width:16px;height:16px;border-radius:8px;padding:0 4px;
+ display:none;align-items:center;justify-content:center;line-height:1;
+ box-shadow:0 1px 4px var(--shadow);transform:scale(.6);opacity:0;
+ transition:transform .22s var(--spring),opacity .18s ease}
+#shieldBadge.show{display:flex;transform:scale(1);opacity:1}
+#shieldPanel{width:340px}
+.shield-head{display:flex;align-items:center;gap:12px;padding:18px 18px 6px}
+.shield-logo{width:44px;height:44px;flex:none;display:flex;align-items:center;justify-content:center;
+ background:linear-gradient(145deg,#fb542b,#c72e0c);border-radius:12px;
+ box-shadow:0 4px 14px rgba(251,84,43,.35);animation:rise .35s var(--spring) both}
+.shield-logo svg{width:26px;height:26px;fill:#fff}
+.shield-head .sh-title{font-size:16px;font-weight:600}
+.shield-head .sh-host{font-size:12.5px;color:var(--muted);word-break:break-all}
+.shield-count{margin:12px 18px;padding:16px;border:1px solid var(--border);border-radius:12px;
+ text-align:center;background:var(--hover);animation:rise .35s var(--ease) both}
+.shield-count .num{font-size:34px;font-weight:700;color:#fb542b;line-height:1.1;
+ transition:transform .2s var(--spring)}
+.shield-count .num.bump{transform:scale(1.18)}
+.shield-count .lab{font-size:12.5px;color:var(--muted);margin-top:2px}
+.shield-stats{display:flex;gap:10px;margin:0 18px 6px}
+.shield-stats .stat{flex:1;border:1px solid var(--border);border-radius:12px;padding:12px;text-align:center;
+ animation:rise .4s var(--ease) both}
+.shield-stats .stat .v{font-size:17px;font-weight:600}
+.shield-stats .stat .k{font-size:11.5px;color:var(--muted);margin-top:2px}
+.sh-row{display:flex;align-items:center;justify-content:space-between;gap:16px;
+ padding:13px 18px;border-top:1px solid var(--border)}
+body:not(.light) .sh-row{border-top-color:#3c4043}
+.sh-row .lab{font-size:13.5px}
+.sh-row .desc{font-size:12px;color:var(--muted);margin-top:2px}
+.sh-row select{min-width:130px}
+.switch{position:relative;width:44px;height:24px;flex:none;cursor:pointer}
+.switch input{opacity:0;width:0;height:0;position:absolute}
+.switch .tr{position:absolute;inset:0;background:var(--pill);border:1px solid var(--border);
+ border-radius:14px;transition:background-color .22s ease,border-color .22s ease}
+.switch .tr::after{content:'';position:absolute;top:2px;left:2px;width:18px;height:18px;
+ border-radius:50%;background:var(--muted);transition:transform .24s var(--spring),background-color .2s ease}
+.switch input:checked+.tr{background:#fb542b;border-color:#fb542b}
+.switch input:checked+.tr::after{transform:translateX(20px);background:#fff}
+.switch:active .tr::after{width:22px}
+.sh-note{padding:12px 18px 18px;font-size:12px;color:var(--muted);line-height:1.5}
+.wl-item{display:flex;align-items:center;justify-content:space-between;gap:10px;
+ padding:9px 20px;font-size:13.5px}
+.wl-item+.wl-item{border-top:1px solid var(--border)}
+body:not(.light) .wl-item+.wl-item{border-top-color:#3c4043}
+.wl-item button{background:transparent;border:none;color:var(--muted);cursor:pointer;
+ font-size:15px;width:24px;height:24px;border-radius:50%;
+ transition:background-color .15s ease,color .15s ease,transform .12s ease}
+.wl-item button:hover{background:var(--hover);color:var(--text)}
+.wl-item button:active{transform:scale(.82)}
+#listMsg{color:var(--muted);font-size:13px;padding:0 20px 14px;display:none}
+#listMsg.show{display:block;animation:rise .3s var(--ease) both}
+@media (prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+}
+</style></head><body>
+<div id="tabs"></div>
+<div id="toolbar">
+ <button class="navbtn" id="back" data-tip="Indietro"><svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg></button>
+ <button class="navbtn" id="fwd" data-tip="Avanti"><svg viewBox="0 0 24 24"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"/></svg></button>
+ <button class="navbtn" id="reload" data-tip="Ricarica (Ctrl+R)"><svg viewBox="0 0 24 24"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08a6 6 0 1 1-1.41-6.24L13 11h7V4z"/></svg></button>
+ <button class="navbtn" id="home" data-tip="Pagina iniziale"><svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg></button>
+ <div id="omni">
+  <span id="lock" data-tip="Connessione sicura"><svg viewBox="0 0 24 24"><path d="M18 8h-1V6a5 5 0 0 0-10 0v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2zm-6 9a2 2 0 1 1 0-4 2 2 0 0 1 0 4zm3.1-9H8.9V6a3.1 3.1 0 1 1 6.2 0v2z"/></svg></span>
+  <input id="address" placeholder="Cerca o scrivi un indirizzo" spellcheck="false">
+  <button class="navbtn" id="star" data-tip="Aggiungi ai preferiti (Ctrl+D)"><svg viewBox="0 0 24 24"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg></button>
+ </div>
+ <button class="navbtn on" id="shieldBtn" data-tip="Shields: annunci e tracker bloccati"><svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg><span id="shieldBadge">0</span></button>
+ <button class="navbtn" id="historyBtn" data-tip="Cronologia"><svg viewBox="0 0 24 24"><path d="M13 3a9 9 0 0 0-9 9H1l4 4 4-4H6a7 7 0 1 1 7 7 7 7 0 0 1-7-7H4a9 9 0 1 0 9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg></button>
+ <button class="navbtn" id="bookmarksBtn" data-tip="Preferiti"><svg viewBox="0 0 24 24"><path d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2z"/></svg></button>
+ <button class="navbtn" id="menuBtn" data-tip="Menu"><span class="update-dot"></span><svg viewBox="0 0 24 24"><path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg></button>
+</div>
+<div id="views">
+ <div id="loadbar"><div class="bar"></div></div>
+ <div id="settings">
+  <div class="set-wrap">
+   <h1>Impostazioni</h1>
+
+   <div class="set-card"><h3>Aspetto</h3>
+    <div class="row"><div><div class="lab">Tema</div>
+     <div class="desc">Scuro, chiaro oppure uguale a Windows</div></div>
+     <select id="setTheme">
+      <option value="dark">Scuro</option><option value="light">Chiaro</option><option value="system">Sistema</option>
+     </select></div>
+    <div class="row"><div><div class="lab">Dimensione carattere</div>
+     <div class="desc">Zoom predefinito per le pagine web</div></div>
+     <select id="setZoom">
+      <option value="80">80%</option><option value="90">90%</option><option value="100">100%</option>
+      <option value="110">110%</option><option value="125">125%</option>
+     </select></div>
+   </div>
+
+   <div class="set-card"><h3>Ricerca</h3>
+    <div class="row"><div><div class="lab">Motore di ricerca predefinito</div>
+     <div class="desc">Usato quando scrivi parole nella barra degli indirizzi</div></div>
+     <select id="setEngine">
+      <option value="google">Google</option><option value="bing">Bing</option>
+      <option value="duckduckgo">DuckDuckGo</option><option value="brave">Brave Search</option>
+     </select></div>
+   </div>
+
+   <div class="set-card"><h3>All'avvio</h3>
+    <div class="row"><div class="radio-group" id="setStartup">
+     <label><input type="radio" name="startup" value="newtab"> Apri la pagina Nuova scheda</label>
+     <label><input type="radio" name="startup" value="session"> Continua da dove avevi lasciato</label>
+     <label><input type="radio" name="startup" value="homepage"> Apri la pagina iniziale</label>
+    </div></div>
+    <div class="row"><div><div class="lab">Pagina iniziale</div>
+     <div class="desc">Indirizzo aperto col pulsante Home (vuoto = Nuova scheda)</div></div>
+     <input class="txtin" id="setHomepage" placeholder="https://esempio.it" spellcheck="false"></div>
+   </div>
+
+   <div class="set-card"><h3>Download</h3>
+    <div class="row"><div><div class="lab">Cartella di download</div>
+     <div class="desc" id="downloadPath">—</div></div>
+     <button class="btn" id="openDownloads">Apri cartella</button></div>
+   </div>
+
+   <div class="set-card"><h3>Prestazioni</h3>
+    <div class="row"><div><div class="lab">Risparmio memoria</div>
+     <div class="desc">Scarta le schede inattive dopo 5 minuti: si ricaricano quando le riapri</div></div>
+     <label class="switch"><input type="checkbox" id="setMemorySaver"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Accelerazione hardware</div>
+     <div class="desc">Usa la scheda video per le pagine in WebView2. Disattivala solo se vedi glitch grafici: richiede riavvio e su alcuni PC usa più CPU</div></div>
+     <label class="switch"><input type="checkbox" id="setHwAccel"><span class="tr"></span></label></div>
+    <div class="row" id="restartRow" style="display:none"><div><div class="lab">Riavvio necessario</div>
+     <div class="desc">La modifica all'accelerazione hardware vale dal prossimo avvio</div></div>
+     <button class="btn" id="restartBtn">Riavvia ora</button></div>
+   </div>
+
+   <div class="set-card"><h3>Privacy</h3>
+    <div class="row"><div class="radio-group">
+     <label><input type="checkbox" id="clearHistoryChk" checked> Cronologia di navigazione</label>
+     <label><input type="checkbox" id="clearBookmarksChk"> Preferiti</label>
+     <label><input type="checkbox" id="clearCookiesChk" checked> Cookie e cache</label>
+    </div>
+    <button class="btn danger" id="clearDataBtn">Cancella dati</button></div>
+    <div id="clearMsg"></div>
+   </div>
+
+   <div class="set-card"><h3>Privacy e Shields</h3>
+    <div class="row"><div><div class="lab">Adblocker (Shields)</div>
+     <div class="desc">Blocca annunci e tracker con liste EasyList ed EasyPrivacy</div></div>
+     <label class="switch"><input type="checkbox" id="setAdblock"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Blocco annunci e tracker</div>
+     <div class="desc">Aggressivo blocca anche percorsi sospetti di terze parti</div></div>
+     <select id="setShieldsMode"><option value="standard">Standard</option><option value="aggressive">Aggressivo</option></select></div>
+    <div class="row"><div><div class="lab">Nascondi contenitori annunci</div>
+     <div class="desc">Rimuove gli spazi vuoti lasciati dagli annunci bloccati</div></div>
+     <label class="switch"><input type="checkbox" id="setCosmetic"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Blocco fingerprinting</div>
+     <div class="desc">Rende meno precisi canvas e audio usati per tracciarti</div></div>
+     <label class="switch"><input type="checkbox" id="setFingerprint"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Upgrade a HTTPS</div>
+     <div class="desc">Passa automaticamente alle connessioni sicure</div></div>
+     <label class="switch"><input type="checkbox" id="setHttps"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Blocca cookie di terze parti</div>
+     <div class="desc">Impedisce ai siti esterni di salvarti cookie</div></div>
+     <label class="switch"><input type="checkbox" id="setCookies"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Liste filtri</div>
+     <div class="desc" id="listInfo">—</div></div>
+     <button class="btn" id="updateListsBtn">Aggiorna ora</button></div>
+    <div id="listMsg"></div>
+    <div class="row"><div><div class="lab">Siti con Shields giù (whitelist)</div>
+     <div class="desc">Su questi siti annunci e tracker non vengono bloccati</div></div></div>
+    <div id="whitelistBox"></div>
+    <div class="row"><input class="txtin" id="whitelistInput" placeholder="esempio.it" spellcheck="false">
+     <button class="btn" id="whitelistAdd">Aggiungi</button></div>
+   </div>
+
+   <div class="set-card"><h3>Informazioni e aggiornamenti</h3>
+    <div class="row"><div><div class="lab">FraBrowser</div>
+     <div class="desc" id="aboutText">Il browser di Valerio</div></div></div>
+    <div class="row"><div><div class="lab">Aggiornamenti</div>
+     <div class="desc" id="updateStatus">Versione attuale: —</div></div>
+     <div style="display:flex;gap:8px;flex:none">
+      <button class="btn" id="updateCheckBtn">Controlla aggiornamenti</button>
+      <button class="btn primary" id="updateInstallBtn" style="display:none">Scarica e installa</button>
+     </div></div>
+    <div id="updateProgress"><div class="fill" id="updateProgressFill"></div></div>
+    <div class="row"><div><div class="lab">Controllo automatico</div>
+     <div class="desc">Controlla all'avvio se c'è una nuova versione su GitHub. Non installa mai senza la tua conferma</div></div>
+     <label class="switch"><input type="checkbox" id="setAutoUpdate"><span class="tr"></span></label></div>
+   </div>
+
+  </div>
+ </div>
+ <div class="panel" id="shieldPanel">
+  <div class="shield-head">
+   <div class="shield-logo"><svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg></div>
+   <div><div class="sh-title" id="shTitle">Shields su</div><div class="sh-host" id="shHost">—</div></div>
+  </div>
+  <div class="shield-count"><div class="num" id="shCount">0</div>
+   <div class="lab">annunci e tracker bloccati su questo sito</div></div>
+  <div class="shield-stats">
+   <div class="stat"><div class="v" id="shTotal">0</div><div class="k">bloccati in totale</div></div>
+   <div class="stat"><div class="v" id="shTime">0 min</div><div class="k">tempo risparmiato stimato</div></div>
+  </div>
+  <div class="sh-row"><div><div class="lab">Shields per questo sito</div>
+   <div class="desc">Disattiva se il sito si rompe</div></div>
+   <label class="switch"><input type="checkbox" id="shSiteToggle" checked><span class="tr"></span></label></div>
+  <div class="sh-row"><div><div class="lab">Blocco annunci e tracker</div>
+   <div class="desc">Aggressivo blocca anche pattern sospetti</div></div>
+   <select id="shMode"><option value="standard">Standard</option><option value="aggressive">Aggressivo</option></select></div>
+  <div class="sh-row"><div><div class="lab">Blocco fingerprinting</div>
+   <div class="desc">Canvas e audio meno precisi</div></div>
+   <label class="switch"><input type="checkbox" id="shFingerprint"><span class="tr"></span></label></div>
+  <div class="sh-row"><div><div class="lab">Upgrade a HTTPS</div>
+   <div class="desc">Connessioni sicure dove possibile</div></div>
+   <label class="switch"><input type="checkbox" id="shHttps"><span class="tr"></span></label></div>
+  <div class="sh-row"><div><div class="lab">Cookie di terze parti</div>
+   <div class="desc">Bloccati cross-site</div></div>
+   <label class="switch"><input type="checkbox" id="shCookies"><span class="tr"></span></label></div>
+  <div class="sh-note" id="shListInfo">Liste: —</div>
+ </div>
+ <div class="panel" id="bookmarksPanel"><h2>Preferiti</h2><div class="list" id="bookmarksList"></div></div>
+ <div class="panel" id="historyPanel"><h2>Cronologia <button id="clearHistory">Svuota</button></h2><div class="list" id="historyList"></div></div>
+</div>
+<div id="menu">
+ <div class="mi" id="miNewTab">Nuova scheda <span class="sc">Ctrl+T</span></div>
+ <div class="msep"></div>
+ <div class="mi" id="miHistory">Cronologia</div>
+ <div class="mi" id="miBookmarks">Preferiti</div>
+ <div class="msep"></div>
+ <div class="mi">Zoom
+  <span class="zoomctl"><button id="zoomOut" data-tip="Riduci">−</button><span id="zoomLabel">100%</span><button id="zoomIn" data-tip="Aumenta">+</button></span>
+ </div>
+ <div class="msep"></div>
+ <div class="mi" id="miShields">Shields (adblocker)</div>
+ <div class="mi" id="miSettings">Impostazioni</div>
+ <div class="mi" id="miAbout">Informazioni su FraBrowser</div>
+</div>
+<div id="updateToast"><div class="t">Aggiornamento disponibile</div>
+ <div class="d" id="updateToastText"></div>
+ <div class="actions"><button class="btn" id="updateToastLater">Dopo</button>
+ <button class="btn primary" id="updateToastOpen">Vedi</button></div></div>
+<div id="tooltip"></div>
+<script>
+'use strict';
+/* FraBrowser 2.1.0 — UI (WebView2 principale) + schede native WebView2.
+   Bridge: window.chrome.webview.postMessage verso il nativo,
+   eventi in arrivo su window.chrome.webview 'message' (e.data).
+   I dati (cronologia, preferiti, sessione, impostazioni, whitelist,
+   totale bloccati) sono posseduti da questa UI: il nativo li conserva
+   e li restituisce all'init, la UI li rimanda con save-data. */
+const ENGINES={
+ google:q=>'https://www.google.com/search?q='+encodeURIComponent(q),
+ bing:q=>'https://www.bing.com/search?q='+encodeURIComponent(q),
+ duckduckgo:q=>'https://duckduckgo.com/?q='+encodeURIComponent(q),
+ brave:q=>'https://search.brave.com/search?q='+encodeURIComponent(q)
+};
+const DEFAULT_SETTINGS={searchEngine:'google',homepage:'',startup:'newtab',theme:'dark',zoom:100,
+ adblock:true,cosmetic:true,shieldsMode:'standard',fingerprint:true,
+ httpsUpgrade:true,blockThirdPartyCookies:true,
+ memorySaver:true,hardwareAcceleration:true,autoUpdateCheck:true};
+let tabs=[],activeId=null,nextId=1;
+let data={history:[],bookmarks:[],session:[],
+ settings:Object.assign({},DEFAULT_SETTINGS),
+ adblockWhitelist:[],adblockTotal:0,listInfo:null};
+const tabsEl=document.getElementById('tabs'),viewsEl=document.getElementById('views'),
+ addr=document.getElementById('address'),settingsEl=document.getElementById('settings'),
+ menuEl=document.getElementById('menu');
+let initialized=false,dataReady=false,fullscreen=false;
+let saveTimer=null,fallbackTimer=null,nextReqId=1;
+const pendingReqs=new Map(),expiredReqs=new Map();
+
+/* --- Bridge verso il nativo --- */
+function post(msg){
+ try{
+  if(window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage)
+   window.chrome.webview.postMessage(msg);
+ }catch(e){}
+}
+function settingsSync(){
+ if(!dataReady)return;
+ post({type:'settings-sync',settings:data.settings,whitelist:data.adblockWhitelist});
+}
+function flushSaveData(){
+ if(saveTimer){clearTimeout(saveTimer);saveTimer=null}
+ if(!dataReady)return;
+ post({type:'save-data',json:JSON.stringify({
+  history:data.history,bookmarks:data.bookmarks,session:data.session,
+  settings:data.settings,adblockWhitelist:data.adblockWhitelist,
+  adblockTotal:data.adblockTotal})});
+}
+function saveData(){
+ if(!dataReady)return;
+ if(saveTimer)clearTimeout(saveTimer);
+ saveTimer=setTimeout(()=>{saveTimer=null;flushSaveData()},800);
+}
+/* Layout: top = altezza tabs+toolbar (offsetTop di #views);
+   panel = larghezza riservata a destra per pannelli/menu aperti,
+   così la scheda nativa si restringe e non li copre. */
+function sendLayout(){
+ if(fullscreen){post({type:'layout',top:0,panel:0});return}
+ let panel=0;
+ if(document.getElementById('shieldPanel').classList.contains('open'))
+  panel=Math.max(panel,340);
+ if(document.getElementById('bookmarksPanel').classList.contains('open')||
+    document.getElementById('historyPanel').classList.contains('open'))
+  panel=Math.max(panel,360);
+ if(menuEl.classList.contains('open'))panel=Math.max(panel,308);
+ post({type:'layout',top:Math.round(viewsEl.offsetTop),panel});
+}
+window.addEventListener('resize',sendLayout);
+/* Richieste con risposta (update-lists, clear-data): reqId + Promise, timeout 30s. */
+function nativeRequest(msg){
+ return new Promise(resolve=>{
+  const reqId=nextReqId++;
+  const timer=setTimeout(()=>{
+   pendingReqs.delete(reqId);expiredReqs.set(reqId,msg);
+   resolve({ok:false,error:'timeout',done:[]});
+  },30000);
+  pendingReqs.set(reqId,{resolve,timer,msg});
+  post(Object.assign({},msg,{reqId}));
+ });
+}
+function resolveRequest(m){
+ const p=pendingReqs.get(m.reqId);
+ if(p){pendingReqs.delete(m.reqId);clearTimeout(p.timer);p.resolve(m);return p.msg}
+ const msg=expiredReqs.get(m.reqId)||null;
+ if(msg)expiredReqs.delete(m.reqId);
+ return msg;
+}
+
+const mq=window.matchMedia('(prefers-color-scheme: light)');
+function effectiveTheme(){const t=data.settings.theme;
+ return t==='system'?(mq.matches?'light':'dark'):t}
+function newTabKey(){return effectiveTheme()+'|'+(data.settings.searchEngine||'google')}
+function isNewTabUrl(url){return !!url&&url.includes('frabrowser.local/newtab.html')}
+function newTabUrl(){return 'https://frabrowser.local/newtab.html'
+ +'?theme='+effectiveTheme()+'&engine='+(data.settings.searchEngine||'google')}
+function applyTheme(){
+ document.body.classList.toggle('light',effectiveTheme()==='light');
+ tabs.forEach(t=>{
+  if(t.kind==='web'&&isNewTabUrl(t.url)&&t.ntKey!==newTabKey()){
+   t.ntKey=newTabKey();
+   if(t.wv)t.wv.loadURL(newTabUrl());else t.url=newTabUrl();
+  }});
+}
+mq.addEventListener&&mq.addEventListener('change',()=>{if(data.settings.theme==='system')applyTheme()});
+function normalize(v){v=(v||'').trim();if(!v)return newTabUrl();
+ if(v==='frabrowser://settings')return v;
+ if(/^https?:\/\//i.test(v))return v;
+ if(/^localhost(:\d+)?(\/\S*)?$/i.test(v))return 'http://'+v;
+ if(/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/\S*)?$/.test(v))return 'http://'+v;
+ if(/^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(v)&&!v.includes(' '))return 'https://'+v;
+ const eng=ENGINES[data.settings.searchEngine]||ENGINES.google;
+ return eng(v);}
+function cur(){return tabs.find(t=>t.id===activeId)}
+function applyZoom(t){
+ const factor=(data.settings.zoom||100)/100;
+ if(t&&t.wv&&t.zoomFactor!==factor){try{t.wv.setZoomFactor(factor)}catch(e){}}
+}
+function saveSession(){
+ data.session=tabs.filter(t=>t.kind==='web'&&t.url&&/^https?:\/\//i.test(t.url)&&
+  !isNewTabUrl(t.url)).map(t=>t.url).slice(0,30);
+ saveData();
+}
+function addHistory(url,title){
+ if(!url||isNewTabUrl(url)||url.startsWith('frabrowser://')||
+    url.startsWith('about:')||url.startsWith('file:'))return;
+ data.history=data.history.filter(h=>h.url!==url);
+ data.history.unshift({url,title:title||url,time:Date.now()});
+ data.history=data.history.slice(0,500);
+ if(document.getElementById('historyPanel').classList.contains('open'))renderPanels();
+ saveData();
+}
+/* Proxy di scheda: stessa interfaccia usata dal codice Electron,
+   ma ogni metodo posta al nativo. canGoBack/canGoForward leggono la
+   cache aggiornata dagli eventi history/url del nativo. */
+function makeTabProxy(tab){
+ const proxy={
+  remove(){post({type:'tab-close',id:tab.id})},
+  loadURL(url){tab.url=url;post({type:'tab-navigate',id:tab.id,url});
+   return Promise.resolve()},
+  reload(){post({type:'tab-reload',id:tab.id})},
+  canGoBack(){return !!tab.canBack},
+  canGoForward(){return !!tab.canForward},
+  goBack(){post({type:'tab-back',id:tab.id})},
+  goForward(){post({type:'tab-forward',id:tab.id})},
+  getURL(){return tab.url||''},
+  getTitle(){return tab.title||''},
+  setZoomFactor(zoom){tab.zoomFactor=zoom;post({type:'tab-zoom',id:tab.id,zoom})},
+  classList:{toggle(){return false},add(){},remove(){},contains(){return false}}
+ };
+ Object.defineProperty(proxy,'src',{
+  get(){return tab.url||''},set(url){proxy.loadURL(url)}});
+ return proxy;
+}
+function attachTab(tab,url){
+ tab.kind='web';tab.url=url;tab.canBack=false;tab.canForward=false;tab.blocked=0;
+ tab.zoomFactor=(data.settings.zoom||100)/100;
+ if(isNewTabUrl(url)){
+  tab.ntKey=newTabKey();
+  if(!tab.title||tab.title==='Impostazioni')tab.title='Nuova scheda';
+ }
+ tab.wv=makeTabProxy(tab);
+ post({type:'tab-create',id:tab.id,url,zoom:tab.zoomFactor});
+ return tab.wv;
+}
+function discardInactiveTabs(){
+ if(!data.settings.memorySaver)return;
+ const now=Date.now();let changed=false;
+ tabs.forEach(t=>{
+  if(t.id===activeId||t.kind!=='web'||!t.wv||t.loading||t.closing)return;
+  if(now-(t.lastActive||now)<5*60*1000)return;
+  try{t.url=t.wv.getURL()||t.url;t.title=t.wv.getTitle()||t.title}catch(e){}
+  t.wv.remove();t.wv=null;t.discarded=true;t.blocked=0;
+  t.canBack=false;t.canForward=false;changed=true;
+ });
+ if(changed){renderTabs();saveSession()}
+}
+setInterval(discardInactiveTabs,30000);
+function animateIn(tab){
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  tab.entering=false;renderTabs();
+ }));
+}
+function createTab(url){
+ if(url==='frabrowser://settings')return openSettings();
+ const id=nextId++;
+ const tab={id,wv:null,kind:'web',title:'Nuova scheda',url:'',favicon:'',
+  loading:false,entering:true,closing:false,el:null,favSig:'',blocked:0,
+  canBack:false,canForward:false,zoomFactor:1,
+  lastActive:Date.now(),discarded:false};
+ tabs.push(tab);
+ attachTab(tab,url||newTabUrl());
+ activate(id);animateIn(tab);saveSession();return tab;
+}
+function openSettings(){
+ const existing=tabs.find(t=>t.kind==='settings'&&!t.closing);
+ if(existing){activate(existing.id);return existing}
+ const id=nextId++;
+ const tab={id,wv:null,kind:'settings',title:'Impostazioni',url:'frabrowser://settings',
+  favicon:'',loading:false,entering:true,closing:false,el:null,favSig:'',
+  lastActive:Date.now(),discarded:false,blocked:0,
+  canBack:false,canForward:false,zoomFactor:1};
+ tabs.push(tab);activate(id);animateIn(tab);return tab;
+}
+function closeTab(id){
+ const i=tabs.findIndex(t=>t.id===id);if(i<0)return;
+ const tab=tabs[i];if(tab.closing)return;
+ tab.closing=true;
+ if(activeId===id){
+  const others=tabs.filter(t=>t.id!==id&&!t.closing);
+  if(others.length)activate(others[Math.min(i,others.length-1)].id);
+  else{post({type:'tab-activate',id:0});renderTabs()}
+ }else renderTabs();
+ setTimeout(()=>{
+  const j=tabs.indexOf(tab);if(j<0)return;
+  if(tab.wv)tab.wv.remove();
+  if(tab.el)tab.el.remove();
+  tabs.splice(j,1);
+  if(!tabs.length){createTab();return}
+  if(activeId===id)activate(tabs[Math.max(0,j-1)].id);
+  else{renderTabs();syncToolbar()}
+  saveSession();
+ },230);
+}
+function activate(id){
+ const prev=cur();if(prev)prev.lastActive=Date.now();
+ activeId=id;
+ const t=cur();
+ if(t){t.lastActive=Date.now();
+  // Scheda scartata dal risparmio memoria: ricreala ora all'url salvato.
+  if(t.kind==='web'&&!t.wv)attachTab(t,t.url||newTabUrl());
+  t.discarded=false;
+ }
+ settingsEl.classList.toggle('open',!!t&&t.kind==='settings');
+ renderTabs();syncToolbar();
+ post({type:'tab-activate',id:(t&&t.kind==='web')?id:0});
+ sendLayout();
+}
+const newTabBtn=document.createElement('button');
+newTabBtn.id='newtab';newTabBtn.textContent='+';
+newTabBtn.dataset.tip='Nuova scheda (Ctrl+T)';
+newTabBtn.onclick=()=>createTab();
+function tabElement(t){
+ if(t.el)return t.el;
+ const el=document.createElement('div');
+ const fav=document.createElement('span');fav.className='fav';
+ const s=document.createElement('span');s.className='t';
+ const x=document.createElement('button');x.className='x';x.textContent='\u00d7';
+ x.dataset.tip='Chiudi scheda';
+ x.onclick=e=>{e.stopPropagation();closeTab(t.id)};
+ el.append(fav,s,x);
+ el.onclick=()=>{if(!t.closing)activate(t.id)};
+ t.el=el;t.elFav=fav;t.elTitle=s;
+ return el;
+}
+function renderTabs(){
+ tabs.forEach(t=>{
+  const el=tabElement(t);
+  el.className='tab'+(t.id===activeId?' active':'')+
+   (t.entering?' entering':'')+(t.closing?' closing':'')+(t.discarded?' discarded':'');
+  el.dataset.tip=t.title||'Nuova scheda';
+  t.elTitle.textContent=t.title||'Nuova scheda';
+  const sig=t.kind+'|'+(t.loading?'L':'')+'|'+(t.favicon||'');
+  if(t.favSig!==sig){
+   t.favSig=sig;t.elFav.innerHTML='';
+   if(t.loading){const sp=document.createElement('span');sp.className='spinner';t.elFav.appendChild(sp)}
+   else if(t.kind==='settings')t.elFav.textContent='\u2699';
+   else if(t.favicon){const img=document.createElement('img');img.src=t.favicon;t.elFav.appendChild(img)}
+   else t.elFav.textContent='\u25CB';
+  }
+  if(el.parentNode!==tabsEl)tabsEl.insertBefore(el,newTabBtn.parentNode===tabsEl?newTabBtn:null);
+ });
+ if(newTabBtn.parentNode!==tabsEl||tabsEl.lastElementChild!==newTabBtn)
+  tabsEl.appendChild(newTabBtn);
+}
+function syncToolbar(){
+ const t=cur();if(!t)return;
+ let canBack=false,canFwd=false;
+ if(t.wv){try{canBack=t.wv.canGoBack();canFwd=t.wv.canGoForward()}catch(e){}}
+ document.getElementById('back').disabled=!canBack;
+ document.getElementById('fwd').disabled=!canFwd;
+ const reloadBtn=document.getElementById('reload');
+ reloadBtn.disabled=!t.wv;
+ reloadBtn.classList.toggle('loading',!!t.loading);
+ document.getElementById('loadbar').classList.toggle('on',!!t.loading);
+ if(document.activeElement!==addr)
+   addr.value=t.kind==='settings'?'frabrowser://settings':
+     (isNewTabUrl(t.url)?'':(t.url||''));
+ document.getElementById('lock').style.opacity=
+   (t.url&&t.url.startsWith('https:')&&!isNewTabUrl(t.url))?'1':'0';
+ const star=document.getElementById('star');
+ const isBm=data.bookmarks.some(b=>b.url===t.url);
+ star.classList.toggle('on',isBm);
+ star.dataset.tip=isBm?'Rimuovi dai preferiti (Ctrl+D)':'Aggiungi ai preferiti (Ctrl+D)';
+ document.getElementById('zoomLabel').textContent=(data.settings.zoom||100)+'%';
+ renderShield();
+}
+function navigateActive(raw){
+ const target=normalize(raw);
+ if(target==='frabrowser://settings'){openSettings();return}
+ const t=cur();
+ if(!t){createTab(target);return}
+ if(t.kind==='settings'){
+   t.kind='web';t.title='Nuova scheda';t.favicon='';t.favSig='';
+   attachTab(t,target);activate(t.id);
+ }else if(!t.wv){
+   // Scheda scartata: ricreala direttamente all'indirizzo richiesto.
+   attachTab(t,target);activate(t.id);
+ }else{
+   t.blocked=0;
+   if(isNewTabUrl(target))t.ntKey=newTabKey();
+   t.wv.loadURL(target);
+   syncToolbar();
+ }
+}
+addr.addEventListener('keydown',e=>{if(e.key==='Enter'){navigateActive(addr.value);addr.blur()}});
+document.getElementById('back').onclick=()=>{const t=cur();if(t&&t.wv&&t.wv.canGoBack())t.wv.goBack()};
+document.getElementById('fwd').onclick=()=>{const t=cur();if(t&&t.wv&&t.wv.canGoForward())t.wv.goForward()};
+document.getElementById('reload').onclick=()=>{const t=cur();if(t&&t.wv)t.wv.reload()};
+document.getElementById('home').onclick=()=>{
+ const hp=(data.settings.homepage||'').trim();
+ navigateActive(hp||'');
+};
+function toggleBookmark(){const t=cur();
+ if(t&&t.kind==='web'&&t.url&&/^https?:\/\//i.test(t.url)&&!isNewTabUrl(t.url)){
+  const star=document.getElementById('star');
+  star.classList.remove('pop');void star.offsetWidth;star.classList.add('pop');
+  setTimeout(()=>star.classList.remove('pop'),400);
+  const i=data.bookmarks.findIndex(b=>b.url===t.url);
+  if(i>=0)data.bookmarks.splice(i,1);
+  else data.bookmarks.unshift({url:t.url,title:t.title||t.url});
+  saveData();syncToolbar();
+  if(document.getElementById('bookmarksPanel').classList.contains('open'))renderPanels();
+ }}
+document.getElementById('star').onclick=toggleBookmark;
+function renderList(el,items,emptyText,delFn){
+ el.innerHTML='';
+ if(!items.length){el.innerHTML='<div class="empty">'+emptyText+'</div>';return}
+ items.forEach(it=>{
+  const d=document.createElement('div');d.className='item';
+  const info=document.createElement('div');info.className='info';
+  const ttl=document.createElement('div');ttl.className='ttl';ttl.textContent=it.title||it.url;
+  const url=document.createElement('div');url.className='url';url.textContent=it.url;
+  info.append(ttl,url);d.appendChild(info);
+  if(delFn){const del=document.createElement('button');del.className='del';del.textContent='\u00d7';
+   del.dataset.tip='Rimuovi';
+   del.onclick=e=>{e.stopPropagation();delFn(it)};d.appendChild(del);}
+  d.onclick=()=>{createTab(it.url);closePanels()};
+  el.appendChild(d);
+ });
+}
+function renderPanels(){
+ renderList(document.getElementById('bookmarksList'),data.bookmarks,
+   'Nessun preferito. Premi la stella per aggiungerne uno.',
+   it=>{data.bookmarks=data.bookmarks.filter(b=>b.url!==it.url);
+     saveData();renderPanels();syncToolbar()});
+ renderList(document.getElementById('historyList'),data.history,'Cronologia vuota.',null);
+}
+function closePanels(notify){
+ document.querySelectorAll('.panel').forEach(p=>p.classList.remove('open'));
+ if(notify!==false)sendLayout();
+}
+function togglePanel(id){const p=document.getElementById(id);const was=p.classList.contains('open');
+ closePanels(false);if(!was){renderPanels();p.classList.add('open')}sendLayout()}
+document.getElementById('bookmarksBtn').onclick=()=>togglePanel('bookmarksPanel');
+document.getElementById('historyBtn').onclick=()=>togglePanel('historyPanel');
+document.getElementById('clearHistory').onclick=()=>{
+ data.history=[];saveData();renderPanels()};
+/* --- Menu ⋮ --- */
+document.getElementById('menuBtn').onclick=e=>{
+ e.stopPropagation();menuEl.classList.toggle('open');sendLayout()};
+document.addEventListener('click',e=>{
+ if(menuEl.classList.contains('open')&&!menuEl.contains(e.target)){
+  menuEl.classList.remove('open');sendLayout();
+ }});
+function menuGo(fn){return()=>{menuEl.classList.remove('open');sendLayout();fn()}}
+document.getElementById('miNewTab').onclick=menuGo(()=>createTab());
+document.getElementById('miHistory').onclick=menuGo(()=>togglePanel('historyPanel'));
+document.getElementById('miBookmarks').onclick=menuGo(()=>togglePanel('bookmarksPanel'));
+document.getElementById('miShields').onclick=menuGo(()=>{togglePanel('shieldPanel');renderShield()});
+document.getElementById('miSettings').onclick=menuGo(()=>openSettings());
+document.getElementById('miAbout').onclick=menuGo(()=>{openSettings();
+ setTimeout(()=>{settingsEl.scrollTop=settingsEl.scrollHeight},60)});
+const ZOOMS=[80,90,100,110,125];
+function stepZoom(dir){
+ const curZ=data.settings.zoom||100;
+ let i=ZOOMS.indexOf(curZ);if(i<0)i=2;
+ i=Math.min(ZOOMS.length-1,Math.max(0,i+dir));
+ setSettings({zoom:ZOOMS[i]});
+}
+document.getElementById('zoomIn').onclick=e=>{e.stopPropagation();stepZoom(1)};
+document.getElementById('zoomOut').onclick=e=>{e.stopPropagation();stepZoom(-1)};
+/* --- Tooltip con fade --- */
+const tooltip=document.getElementById('tooltip');
+let tipTimer=null,tipTarget=null;
+function hideTip(){clearTimeout(tipTimer);tipTarget=null;tooltip.classList.remove('show')}
+document.addEventListener('mouseover',e=>{
+ const el=e.target.closest?e.target.closest('[data-tip]'):null;
+ if(el===tipTarget)return;
+ hideTip();
+ if(!el||!el.dataset.tip)return;
+ tipTarget=el;
+ tipTimer=setTimeout(()=>{
+  tooltip.textContent=el.dataset.tip;
+  const r=el.getBoundingClientRect();
+  tooltip.style.left='0px';tooltip.style.top='-100px';
+  const w=tooltip.offsetWidth,h=tooltip.offsetHeight;
+  let x=r.left+r.width/2-w/2;
+  x=Math.max(6,Math.min(window.innerWidth-w-6,x));
+  let y=r.bottom+8;
+  if(y+h>window.innerHeight-6)y=r.top-h-8;
+  tooltip.style.left=x+'px';tooltip.style.top=y+'px';
+  tooltip.classList.add('show');
+ },450);
+});
+document.addEventListener('mouseout',e=>{
+ if(tipTarget&&!tipTarget.contains(e.relatedTarget))hideTip();
+});
+document.addEventListener('click',hideTip,true);
+document.addEventListener('keydown',hideTip);
+/* --- Shields (adblocker stile Brave) --- */
+function hostOfUrl(url){
+ if(isNewTabUrl(url))return'';
+ try{return new URL(url).hostname.toLowerCase()}catch(e){return''}}
+function isWhitelistedClient(host){
+ return (data.adblockWhitelist||[]).some(w=>host===w||host.endsWith('.'+w));
+}
+function fmtTimeSaved(total){
+ const sec=Math.round((total||0)*0.5);
+ if(sec<60)return sec+' s';
+ const min=Math.floor(sec/60);
+ if(min<60)return min+' min';
+ const h=Math.floor(min/60),m=min%60;
+ return h+' h'+(m?' '+m+' min':'');
+}
+function listInfoText(){
+ const li=data.listInfo;
+ if(!li)return 'Liste incorporate';
+ let txt=(li.source||'EasyList + EasyPrivacy')+': '+
+  (li.count||0).toLocaleString('it-IT')+' domini bloccati';
+ if(li.updated)txt+=' · aggiornate il '+
+  new Date(li.updated).toLocaleDateString('it-IT')+' '+
+  new Date(li.updated).toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'});
+ return txt;
+}
+function updateListInfoText(){
+ document.getElementById('listInfo').textContent=listInfoText()+
+  ' · '+(data.adblockTotal||0).toLocaleString('it-IT')+' bloccati in totale · '+
+  fmtTimeSaved(data.adblockTotal)+' risparmiati stimati';
+}
+function reloadCurrent(){const t=cur();if(t&&t.wv){try{t.wv.reload()}catch(e){}}}
+function renderWhitelist(){
+ const box=document.getElementById('whitelistBox');if(!box)return;
+ box.innerHTML='';
+ const list=data.adblockWhitelist||[];
+ if(!list.length){
+  const d=document.createElement('div');d.className='wl-item';
+  d.innerHTML='<span style="color:var(--muted)">Nessun sito in whitelist</span>';
+  box.appendChild(d);return;
+ }
+ list.forEach(host=>{
+  const d=document.createElement('div');d.className='wl-item';
+  const s=document.createElement('span');s.textContent=host;
+  const b=document.createElement('button');b.textContent='\u00d7';
+  b.dataset.tip='Rimuovi dalla whitelist';
+  b.onclick=()=>{
+   data.adblockWhitelist=data.adblockWhitelist.filter(w=>w!==host);
+   settingsSync();saveData();
+   renderWhitelist();renderShield();
+  };
+  d.append(s,b);box.appendChild(d);
+ });
+}
+function renderShield(){
+ const t=cur();
+ const host=t&&t.kind==='web'?hostOfUrl(t.url):'';
+ const globalOn=!!data.settings.adblock;
+ const siteOn=globalOn&&!(host&&isWhitelistedClient(host));
+ const btn=document.getElementById('shieldBtn');
+ btn.classList.toggle('on',siteOn);
+ btn.classList.toggle('off',!siteOn);
+ const badge=document.getElementById('shieldBadge');
+ const count=t?(t.blocked||0):0;
+ badge.textContent=count>99?'99+':String(count);
+ badge.classList.toggle('show',count>0);
+ document.getElementById('shTitle').textContent=
+  !globalOn?'Shields giù (globale)':siteOn?'Shields su':'Shields giù per questo sito';
+ document.getElementById('shHost').textContent=host||'Pagina interna';
+ const num=document.getElementById('shCount');
+ if(num.textContent!==String(count)){
+  num.textContent=count;
+  num.classList.remove('bump');void num.offsetWidth;num.classList.add('bump');
+  setTimeout(()=>num.classList.remove('bump'),220);
+ }
+ document.getElementById('shTotal').textContent=
+  (data.adblockTotal||0).toLocaleString('it-IT');
+ document.getElementById('shTime').textContent=fmtTimeSaved(data.adblockTotal);
+ const toggle=document.getElementById('shSiteToggle');
+ toggle.checked=siteOn;
+ toggle.disabled=!globalOn||!host;
+ document.getElementById('shMode').value=data.settings.shieldsMode||'standard';
+ document.getElementById('shFingerprint').checked=!!data.settings.fingerprint;
+ document.getElementById('shHttps').checked=!!data.settings.httpsUpgrade;
+ document.getElementById('shCookies').checked=!!data.settings.blockThirdPartyCookies;
+ document.getElementById('shListInfo').textContent='Liste: '+listInfoText();
+}
+document.getElementById('shieldBtn').onclick=()=>{
+ togglePanel('shieldPanel');renderShield();
+};
+document.getElementById('shSiteToggle').onchange=e=>{
+ const t=cur();const host=t?hostOfUrl(t.url).replace(/^www\./,''):'';
+ if(!host)return;
+ const enabled=e.target.checked;
+ data.adblockWhitelist=(data.adblockWhitelist||[]).filter(w=>w!==host);
+ if(!enabled)data.adblockWhitelist.push(host);
+ settingsSync();saveData();
+ renderWhitelist();renderShield();reloadCurrent();
+};
+document.getElementById('shMode').onchange=e=>{
+ setSettings({shieldsMode:e.target.value});reloadCurrent();};
+document.getElementById('shFingerprint').onchange=e=>{
+ setSettings({fingerprint:e.target.checked});reloadCurrent();};
+document.getElementById('shHttps').onchange=e=>{
+ setSettings({httpsUpgrade:e.target.checked});};
+document.getElementById('shCookies').onchange=e=>{
+ setSettings({blockThirdPartyCookies:e.target.checked});reloadCurrent();};
+/* --- Impostazioni --- */
+function setSettings(patch){
+ data.settings=Object.assign({},data.settings,patch);
+ applySettings();
+ settingsSync();saveData();
+}
+function applySettings(){
+ applyTheme();
+ tabs.forEach(applyZoom);
+ document.getElementById('setTheme').value=data.settings.theme;
+ document.getElementById('setZoom').value=String(data.settings.zoom||100);
+ document.getElementById('setEngine').value=data.settings.searchEngine;
+ document.querySelectorAll('input[name=startup]').forEach(r=>{
+   r.checked=r.value===data.settings.startup});
+ const hp=document.getElementById('setHomepage');
+ if(document.activeElement!==hp)hp.value=data.settings.homepage||'';
+ document.getElementById('setAdblock').checked=!!data.settings.adblock;
+ document.getElementById('setCosmetic').checked=!!data.settings.cosmetic;
+ document.getElementById('setShieldsMode').value=data.settings.shieldsMode||'standard';
+ document.getElementById('setFingerprint').checked=!!data.settings.fingerprint;
+ document.getElementById('setHttps').checked=!!data.settings.httpsUpgrade;
+ document.getElementById('setCookies').checked=!!data.settings.blockThirdPartyCookies;
+ document.getElementById('setMemorySaver').checked=data.settings.memorySaver!==false;
+ document.getElementById('setHwAccel').checked=data.settings.hardwareAcceleration!==false;
+ document.getElementById('setAutoUpdate').checked=data.settings.autoUpdateCheck!==false;
+ updateListInfoText();
+ renderWhitelist();
+ syncToolbar();
+}
+document.getElementById('setTheme').onchange=e=>setSettings({theme:e.target.value});
+document.getElementById('setZoom').onchange=e=>setSettings({zoom:parseInt(e.target.value,10)});
+document.getElementById('setEngine').onchange=e=>setSettings({searchEngine:e.target.value});
+document.querySelectorAll('input[name=startup]').forEach(r=>{
+ r.onchange=()=>{if(r.checked)setSettings({startup:r.value})}});
+document.getElementById('setHomepage').addEventListener('change',e=>{
+ let v=e.target.value.trim();
+ if(v&&!/^https?:\/\//i.test(v))v='https://'+v;
+ setSettings({homepage:v});
+});
+document.getElementById('setMemorySaver').onchange=e=>{
+ setSettings({memorySaver:e.target.checked});
+ if(e.target.checked)discardInactiveTabs();};
+document.getElementById('setHwAccel').onchange=e=>{
+ setSettings({hardwareAcceleration:e.target.checked});
+ document.getElementById('restartRow').style.display='';};
+document.getElementById('restartBtn').onclick=()=>{
+ flushSaveData();post({type:'relaunch'})};
+document.getElementById('setAutoUpdate').onchange=e=>{
+ setSettings({autoUpdateCheck:e.target.checked})};
+/* --- Aggiornamenti GitHub --- */
+let appVersion='2.1.0',updateAvailable=false;
+function renderUpdateStatus(m){
+ const st=m.state||'idle',status=document.getElementById('updateStatus'),
+  check=document.getElementById('updateCheckBtn'),
+  install=document.getElementById('updateInstallBtn'),
+  bar=document.getElementById('updateProgress'),
+  fill=document.getElementById('updateProgressFill');
+ if(m.current)appVersion=m.current;
+ status.textContent=m.message||('Versione attuale: '+appVersion);
+ const busy=st==='checking'||st==='downloading'||st==='installing'||st==='ready';
+ check.disabled=busy;
+ check.textContent=st==='checking'?'Controllo…':'Controlla aggiornamenti';
+ updateAvailable=st==='available';
+ install.style.display=updateAvailable?'':'none';
+ install.disabled=busy;
+ document.getElementById('menuBtn').classList.toggle('has-update',updateAvailable);
+ const showBar=st==='downloading'||st==='installing';
+ bar.classList.toggle('show',showBar);
+ fill.style.width=Math.max(0,Math.min(100,m.progress||0))+'%';
+ if(updateAvailable&&!m.manual){
+  document.getElementById('updateToastText').textContent=
+   'FraBrowser v'+(m.latest||'')+' è disponibile. Hai v'+appVersion+'.';
+  document.getElementById('updateToast').classList.add('show');
+ }
+ if(st==='ready')status.textContent=m.message||'Aggiornamento installato, riavvio…';
+}
+document.getElementById('updateCheckBtn').onclick=()=>{
+ document.getElementById('updateToast').classList.remove('show');
+ post({type:'update-check',manual:true});
+};
+document.getElementById('updateInstallBtn').onclick=()=>{
+ const install=document.getElementById('updateInstallBtn');
+ install.disabled=true;install.textContent='Download…';
+ flushSaveData();
+ setTimeout(()=>post({type:'update-install'}),350);
+};
+document.getElementById('updateToastLater').onclick=()=>
+ document.getElementById('updateToast').classList.remove('show');
+document.getElementById('updateToastOpen').onclick=()=>{
+ document.getElementById('updateToast').classList.remove('show');
+ openSettings();
+ setTimeout(()=>{settingsEl.scrollTop=settingsEl.scrollHeight},60);
+};
+document.getElementById('setAdblock').onchange=e=>{setSettings({adblock:e.target.checked});reloadCurrent()};
+document.getElementById('setCosmetic').onchange=e=>{setSettings({cosmetic:e.target.checked});reloadCurrent()};
+document.getElementById('setShieldsMode').onchange=e=>{setSettings({shieldsMode:e.target.value});reloadCurrent()};
+document.getElementById('setFingerprint').onchange=e=>{setSettings({fingerprint:e.target.checked});reloadCurrent()};
+document.getElementById('setHttps').onchange=e=>setSettings({httpsUpgrade:e.target.checked});
+document.getElementById('setCookies').onchange=e=>setSettings({blockThirdPartyCookies:e.target.checked});
+document.getElementById('updateListsBtn').onclick=async()=>{
+ const btn=document.getElementById('updateListsBtn');
+ const msg=document.getElementById('listMsg');
+ btn.disabled=true;btn.textContent='Aggiornamento…';
+ msg.classList.remove('show');void msg.offsetWidth;
+ const res=await nativeRequest({type:'update-lists'});
+ btn.disabled=false;btn.textContent='Aggiorna ora';
+ if(res&&res.ok){
+  if(res.listInfo)data.listInfo=res.listInfo;
+  const count=(res.listInfo&&res.listInfo.count)||res.count||0;
+  msg.textContent='Liste aggiornate: '+count.toLocaleString('it-IT')+' domini bloccati.';
+ }else{
+  msg.textContent='Aggiornamento fallito ('+((res&&res.error)||'errore')+'). Uso le liste in cache/incorporate.';
+ }
+ msg.classList.add('show');updateListInfoText();renderShield();
+};
+document.getElementById('whitelistAdd').onclick=()=>{
+ const inp=document.getElementById('whitelistInput');
+ let host=inp.value.trim().toLowerCase()
+  .replace(/^https?:\/\//,'').split('/')[0].replace(/^www\./,'');
+ if(!host||!host.includes('.'))return;
+ data.adblockWhitelist=(data.adblockWhitelist||[]).filter(w=>w!==host);
+ data.adblockWhitelist.push(host);
+ settingsSync();saveData();
+ renderWhitelist();renderShield();
+ inp.value='';
+};
+document.getElementById('openDownloads').onclick=()=>post({type:'open-downloads'});
+document.getElementById('clearDataBtn').onclick=async()=>{
+ const what={
+  history:document.getElementById('clearHistoryChk').checked,
+  bookmarks:document.getElementById('clearBookmarksChk').checked,
+  cookies:document.getElementById('clearCookiesChk').checked};
+ const msg=document.getElementById('clearMsg');
+ msg.classList.remove('show');void msg.offsetWidth;
+ if(!what.history&&!what.bookmarks&&!what.cookies){
+  msg.textContent='Seleziona almeno una voce da cancellare.';msg.classList.add('show');return}
+ const res=await nativeRequest(Object.assign({type:'clear-data'},what));
+ if(res&&res.ok){
+  const done=(res.done&&res.done.length)?res.done:
+   [what.history&&'cronologia',what.bookmarks&&'preferiti',
+    what.cookies&&'cookie e cache'].filter(Boolean);
+  msg.textContent='Cancellati: '+done.join(', ')+'.';
+ }else{
+  msg.textContent='Errore durante la cancellazione: '+((res&&res.error)||'errore');
+ }
+ msg.classList.add('show');
+};
+/* --- Scorciatoie --- */
+function handleShortcut(action){
+ if(action==='new-tab')createTab();
+ else if(action==='close-tab')closeTab(activeId);
+ else if(action==='focus-address'){addr.focus();addr.select()}
+ else if(action==='reload'){const t=cur();if(t&&t.wv)t.wv.reload()}
+ else if(action==='bookmark')toggleBookmark();
+}
+document.addEventListener('keydown',e=>{
+ if(!e.ctrlKey)return;const k=e.key.toLowerCase();
+ if(k==='t'){e.preventDefault();handleShortcut('new-tab')}
+ else if(k==='w'){e.preventDefault();handleShortcut('close-tab')}
+ else if(k==='l'){e.preventDefault();handleShortcut('focus-address')}
+ else if(k==='r'){e.preventDefault();handleShortcut('reload')}
+ else if(k==='d'){e.preventDefault();handleShortcut('bookmark')}
+});
+/* --- Eventi dal nativo --- */
+function setFullscreen(on){
+ fullscreen=!!on;
+ document.body.classList.toggle('fullscreen',fullscreen);
+ if(fullscreen){menuEl.classList.remove('open');closePanels(false)}
+ sendLayout();
+}
+function onTabEvent(m){
+ if(m.event==='new-window'){createTab(m.url||newTabUrl());return}
+ const tab=tabs.find(t=>t.id===m.id);
+ if(!tab)return;
+ if(m.event==='fullscreen'){
+  if(m.id!==activeId&&m.fullscreen)return;
+  setFullscreen(m.fullscreen!==undefined?m.fullscreen:
+   (m.value!==undefined?m.value:!fullscreen));
+  return;
+ }
+ if(typeof m.canBack==='boolean')tab.canBack=m.canBack;
+ if(typeof m.canForward==='boolean')tab.canForward=m.canForward;
+ if(m.title)tab.title=m.title;
+ if(m.favicon)tab.favicon=m.favicon;
+ if(m.event==='title'){
+  if(!m.title)tab.title=isNewTabUrl(tab.url)?'Nuova scheda':tab.title;
+ }else if(m.event==='url'){
+  if(m.url&&m.url!==tab.url)tab.blocked=0;
+  if(m.url)tab.url=m.url;
+  if(isNewTabUrl(tab.url))tab.ntKey=newTabKey();
+  addHistory(tab.url,tab.title);
+  saveSession();
+ }else if(m.event==='loading'){
+  tab.loading=true;
+  if(m.url)tab.url=m.url;
+ }else if(m.event==='loaded'){
+  tab.loading=false;
+  if(m.url)tab.url=m.url;
+  if(!tab.title)tab.title='Nuova scheda';
+ }else if(m.event==='favicon'){
+  if(m.favicon)tab.favicon=m.favicon;
+ }else if(m.event==='history'){
+  if(m.url)tab.url=m.url;
+ }else if(m.event==='blocked'){
+  tab.blocked=(typeof m.count==='number')?m.count:(tab.blocked||0)+1;
+  if(typeof m.total==='number')data.adblockTotal=m.total;
+  if(tab.id===activeId){
+   const btn=document.getElementById('shieldBtn');
+   btn.classList.remove('pop');void btn.offsetWidth;btn.classList.add('pop');
+   setTimeout(()=>btn.classList.remove('pop'),400);
+  }
+  saveData();
+ }
+ renderTabs();syncToolbar();
+}
+function startBrowser(){
+ const s=data.settings;
+ if(s.startup==='session'&&data.session.length){
+  data.session.slice().forEach(u=>createTab(u));
+  const first=tabs.find(t=>!t.closing);
+  if(first)activate(first.id);
+ }else if(s.startup==='homepage'&&(s.homepage||'').trim()){
+  createTab(normalize(s.homepage));
+ }else createTab();
+ sendLayout();
+}
+function finishInit(){
+ initialized=true;dataReady=true;
+ if(fallbackTimer){clearTimeout(fallbackTimer);fallbackTimer=null}
+ try{renderPanels();applySettings()}catch(e){console.error(e)}
+ settingsSync();
+ startBrowser();
+}
+function onInit(m){
+ if(initialized)return;
+ const d=m.data||{};
+ data.history=Array.isArray(d.history)?d.history:[];
+ data.bookmarks=Array.isArray(d.bookmarks)?d.bookmarks:[];
+ data.session=Array.isArray(d.session)?d.session:[];
+ data.settings=Object.assign({},DEFAULT_SETTINGS,d.settings||{});
+ data.adblockWhitelist=Array.isArray(d.adblockWhitelist)?d.adblockWhitelist:[];
+ data.adblockTotal=(typeof d.adblockTotal==='number')?d.adblockTotal:0;
+ data.listInfo=m.listInfo||d.listInfo||d.adblockList||null;
+ document.getElementById('downloadPath').textContent=m.downloadPath||'—';
+ appVersion=m.version||appVersion;
+ document.getElementById('aboutText').textContent=
+  'Versione '+appVersion+' · WebView2 '+(m.webview2Version||'')+
+  ' — Il browser di Valerio';
+ document.getElementById('updateStatus').textContent=
+  'Versione attuale: '+appVersion;
+ finishInit();
+}
+if(window.chrome&&window.chrome.webview&&window.chrome.webview.addEventListener){
+ window.chrome.webview.addEventListener('message',e=>{
+  const m=e.data;if(!m||typeof m!=='object')return;
+  if(m.type==='init')onInit(m);
+  else if(m.type==='tab-event')onTabEvent(m);
+  else if(m.type==='shortcut')handleShortcut(m.action);
+  else if(m.type==='update-status')renderUpdateStatus(m);
+  else if(m.type==='lists-updated'){
+   if(m.listInfo){data.listInfo=m.listInfo;updateListInfoText();renderShield()}
+   resolveRequest(m);
+  }else if(m.type==='clear-done'){
+   const req=resolveRequest(m);
+   if(m.ok&&req){
+    if(req.history)data.history=[];
+    if(req.bookmarks)data.bookmarks=[];
+    renderPanels();syncToolbar();saveData();
+   }
+  }else if(m.type==='shields-info'){
+   if(typeof m.total==='number'){data.adblockTotal=m.total;saveData()}
+   if(m.listInfo)data.listInfo=m.listInfo;
+   updateListInfoText();renderShield();
+  }
+ });
+}
+/* --- Avvio: ready al nativo, fallback con default se init non arriva --- */
+fallbackTimer=setTimeout(()=>{
+ if(initialized)return;
+ document.getElementById('aboutText').textContent=
+  'Versione '+appVersion+' — Il browser di Valerio';
+ finishInit();
+},2500);
+post({type:'ready'});
+sendLayout();
+</script></body></html>
