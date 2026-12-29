@@ -1,4 +1,4 @@
-// FraBrowser Setup 3.4.9 - wizard moderno Win32, installazione per-utente.
+// FraBrowser Setup 3.4.10 - wizard moderno Win32, installazione per-utente.
 // Niente admin: default %LOCALAPPDATA%\Programs\FraBrowser.
 // Dati/cookie in %LOCALAPPDATA%\FraBrowser non vengono toccati in
 // installazione/aggiornamento; in disinstallazione si conservano di
@@ -21,7 +21,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "setup_payload.h"  // generato da build.py: exe + LEGGIMI incorporati
 
 namespace {
-const wchar_t* kVersion = L"3.4.9";
+const wchar_t* kVersion = L"3.4.10";
 bool g_italian = true;
 const wchar_t* T(const wchar_t* it, const wchar_t* en) {
   return g_italian ? it : en;
@@ -331,7 +331,7 @@ void LayoutControls() {
   RECT c{}; GetClientRect(g_hwnd, &c);
   int W = c.right, H = c.bottom, m = S(48);
   int contentW = std::max(S(280), W - 2 * m);
-  int footerH = S(42), footerY = std::max(S(430), H - S(24) - footerH);
+  int footerH = S(42), footerY = H - S(96) - footerH; // sopra separatore
   int bw = S(118), gap = S(10);
   int cancelX = W - m - S(96);
   int nextX = cancelX - gap - bw;
@@ -352,6 +352,10 @@ void LayoutControls() {
   move(g_cancel, cancelX, footerY, S(96), footerH);
   if (g_pathEdit) SendMessageW(g_pathEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                                MAKELPARAM(S(10), S(10)));
+  for (HWND c : {g_back, g_next, g_cancel}) if (c) {
+    BringWindowToTop(c);
+    RedrawWindow(c, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+  }
 }
 HWND MakeControl(const wchar_t* cls, const wchar_t* text, DWORD style, int x,
                  int y, int w, int h, int id) {
@@ -394,7 +398,8 @@ void ShowPage(Page page) {
                  g_optLaunch ? BST_CHECKED : BST_UNCHECKED, 0);
   LayoutControls();
   SetFocus(g_next);
-  InvalidateRect(g_hwnd, nullptr, TRUE);
+  InvalidateRect(g_hwnd, nullptr, FALSE);
+  RedrawWindow(g_hwnd, nullptr, nullptr, RDW_ALLCHILDREN | RDW_INVALIDATE);
 }
 std::wstring PathFromEdit() {
   wchar_t buf[32768] = {};
@@ -671,8 +676,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                    g_fontSmall);
       {
         HBRUSH sep = CreateSolidBrush(RGB(0x2e, 0x31, 0x38));
-        RECT line{S(48), client.bottom - S(82), client.right - S(48),
-                  client.bottom - S(81)};
+        RECT line{S(48), client.bottom - S(36), client.right - S(48),
+                  client.bottom - S(35)};
         FillRect(dc, &line, sep);
         DeleteObject(sep);
       }
@@ -681,7 +686,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SIZE:
       LayoutControls();
-      InvalidateRect(hwnd, nullptr, TRUE);
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_GETMINMAXINFO: {
       auto* mmi = (MINMAXINFO*)lp;
@@ -699,7 +704,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       RecreateFonts();
       ReloadIcons();
       LayoutControls();
-      InvalidateRect(hwnd, nullptr, TRUE);
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
     case WM_COMMAND: {
@@ -761,7 +766,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_APP + 1:
       SendMessageW(g_progressBar, PBM_SETPOS, g_progress.load(), 0);
-      InvalidateRect(hwnd, nullptr, TRUE);
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     case WM_APP + 2:
       SendMessageW(g_progressBar, PBM_SETPOS, 100, 0);
@@ -826,7 +831,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
   wc.hbrBackground = CreateSolidBrush(RGB(0x17, 0x18, 0x1c));
   RegisterClassW(&wc);
   const DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
-                       WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
+                       WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME |
+                       WS_CLIPCHILDREN; // paint genitore non copre controlli
   RECT r{0, 0, S(760), S(560)};
   AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, g_dpi);
   g_hwnd = CreateWindowExW(
