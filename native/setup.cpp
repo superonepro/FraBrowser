@@ -1,5 +1,6 @@
-// FraBrowser Setup 3.4.11 - wizard moderno Win32, installazione per-utente.
-// Niente admin: default %LOCALAPPDATA%\Programs\FraBrowser.
+// FraBrowser Setup 3.4.12 - wizard moderno Win32, installazione per-utente.
+// Niente admin e niente scelta percorso: cartella automatica
+// %LOCALAPPDATA%\Programs\FraBrowser.
 // Dati/cookie in %LOCALAPPDATA%\FraBrowser non vengono toccati in
 // installazione/aggiornamento; in disinstallazione si conservano di
 // default e si cancellano solo su scelta esplicita.
@@ -22,7 +23,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "setup_payload.h"  // generato da build.py: exe + LEGGIMI incorporati
 
 namespace {
-const wchar_t* kVersion = L"3.4.11";
+const wchar_t* kVersion = L"3.4.12";
 bool g_italian = true;
 const wchar_t* T(const wchar_t* it, const wchar_t* en) {
   return g_italian ? it : en;
@@ -217,11 +218,6 @@ std::wstring NormalizeInstallDir(std::wstring dir) {
   return dir;
 }
 std::wstring DefaultInstallDir() {
-  std::wstring existing =
-      RegGetStr(L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
-                L"FraBrowser",
-                L"InstallLocation");
-  if (!existing.empty()) return NormalizeInstallDir(existing);
   std::wstring local = KnownFolder(FOLDERID_LocalAppData);
   return local.empty() ? std::wstring()
                        : local + L"\\Programs\\FraBrowser";
@@ -275,9 +271,7 @@ bool g_success = false;
 bool g_wasRunning = false;
 
 enum {
-  IDC_PATH = 101,
-  IDC_BROWSE,
-  IDC_START,
+  IDC_START = 101,
   IDC_DESKTOP,
   IDC_LAUNCH,
   IDC_KEEPDATA,
@@ -286,12 +280,12 @@ enum {
   IDC_CANCEL,
   IDC_PROGRESS
 };
-HWND g_pathEdit = nullptr, g_progressBar = nullptr;
+HWND g_progressBar = nullptr;
 // Bottoni/checkbox CUSTOM disegnati dal parent: i BUTTON nativi con
 // WM_CTLCOLORBTN+brush sfondo risultavano mimetizzati/invisibili sul
 // tema scuro (screenshot 3.4.8-3.4.10). Niente piu' controlli BUTTON.
 struct CustomBtn { RECT r{}; bool visible=false; bool enabled=true; };
-CustomBtn g_bBrowse, g_bBack, g_bNext, g_bCancel;
+CustomBtn g_bBack, g_bNext, g_bCancel;
 CustomBtn g_cStart, g_cDesktop, g_cLaunch, g_cKeep;
 int g_hover=-1, g_pressed=-1, g_focusBtn=IDC_NEXT;
 std::wstring NextLabel();
@@ -308,7 +302,7 @@ void RecreateFonts() {
   g_font = make(17, FW_NORMAL, L"Segoe UI Variable Text");
   g_fontBig = make(32, FW_SEMIBOLD, L"Segoe UI Variable Display");
   g_fontSmall = make(14, FW_NORMAL, L"Segoe UI Variable Text");
-  HWND ctrls[] = {g_pathEdit, g_progressBar};
+  HWND ctrls[] = {g_progressBar};
   for (HWND c : ctrls)
     if (c) SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
   for (HFONT f : old) if (f) DeleteObject(f);
@@ -337,9 +331,6 @@ void LayoutControls() {
   int W=c.right,H=c.bottom,m=S(48),contentW=std::max(S(280),W-2*m);
   int footerH=S(44),footerY=H-S(30)-footerH; // sopra separatore H-S(18)
   int bw=S(128),gap=S(10),cancelX=W-m-S(104),nextX=cancelX-gap-bw,backX=nextX-gap-S(112);
-  int browseW=S(116);
-  if(g_pathEdit) SetWindowPos(g_pathEdit,HWND_TOP,m,S(268),std::max(S(180),contentW-browseW-gap),S(38),SWP_NOACTIVATE);
-  g_bBrowse.r={m+contentW-browseW,S(268),m+contentW,S(306)};
   g_cStart.r={m,S(322),m+contentW,S(352)};
   g_cDesktop.r={m,S(358),m+contentW,S(388)};
   g_cLaunch.r={m,g_page==kFinish?S(252):S(394),m+contentW,(g_page==kFinish?S(252):S(394))+S(30)};
@@ -348,7 +339,6 @@ void LayoutControls() {
   g_bBack.r={backX,footerY,backX+S(112),footerY+footerH};
   g_bNext.r={nextX,footerY,nextX+bw,footerY+footerH};
   g_bCancel.r={cancelX,footerY,cancelX+S(104),footerY+footerH};
-  if(g_pathEdit) SendMessageW(g_pathEdit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(S(10),S(10)));
 }
 HWND MakeControl(const wchar_t* cls, const wchar_t* text, DWORD style, int x,
                  int y, int w, int h, int id) {
@@ -363,19 +353,13 @@ std::wstring NextLabel(){
 }
 void ShowPage(Page page) {
   g_page=page; bool options=page==kOptions;
-  ShowWindow(g_pathEdit,options?SW_SHOW:SW_HIDE);
   ShowWindow(g_progressBar,page==kInstalling?SW_SHOW:SW_HIDE);
-  g_bBrowse.visible=options; g_cStart.visible=options; g_cDesktop.visible=options;
+  g_cStart.visible=options; g_cDesktop.visible=options;
   g_cLaunch.visible=options||page==kFinish; g_cKeep.visible=page==kUninstall;
   g_bBack.visible=options; g_bNext.visible=true;
   g_bCancel.visible=!(page==kFinish||page==kDone||page==kInstalling);
   g_bNext.enabled=page!=kInstalling; g_focusBtn=IDC_NEXT; g_hover=g_pressed=-1;
   LayoutControls(); SetFocus(g_hwnd); InvalidateRect(g_hwnd,nullptr,FALSE);
-}
-std::wstring PathFromEdit() {
-  wchar_t buf[32768] = {};
-  GetWindowTextW(g_pathEdit, buf, 32768);
-  return NormalizeInstallDir(buf);
 }
 bool DoInstall(std::wstring& error) {
   auto step = [&](int pct, const wchar_t* it, const wchar_t* en) {
@@ -515,9 +499,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                                 DEFAULT_PITCH, L"Segoe UI Variable Text");
       g_bgBrush = CreateSolidBrush(RGB(0x17, 0x18, 0x1c));
       g_editBrush = CreateSolidBrush(RGB(0x24, 0x26, 0x2b));
-      g_pathEdit = MakeControl(L"EDIT", g_installDir.c_str(),
-                               WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 48,
-                               190, 520, 34, IDC_PATH);
       g_progressBar = MakeControl(PROGRESS_CLASSW, L"", WS_VISIBLE, 48, 250,
                                   642, 22, IDC_PROGRESS);
       SendMessageW(g_progressBar, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
@@ -573,10 +554,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                  L"data, cookies and settings stay intact, even when "
                  L"updating.");
       else if (g_page == kOptions)
-        body = T(L"Scegli cartella e collegamenti. La cartella finale "
-                 L"sarà sempre FraBrowser.",
-                 L"Choose folder and shortcuts. The final folder is "
-                 L"always FraBrowser.");
+        body = T(L"La cartella adatta viene scelta automaticamente. "
+                 L"Scegli solo i collegamenti e l'avvio al termine.",
+                 L"The right folder is chosen automatically. Just "
+                 L"choose shortcuts and launch when finished.");
       else if (g_page == kInstalling) {
         dynamic = g_status;
         body = dynamic.c_str();
@@ -607,10 +588,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                    : g_status.c_str();
       DrawTextAt(dc, body, RECT{S(48), S(132), client.right - S(48), S(232)}, RGB(0xd8, 0xdb, 0xde),
                  g_font);
-      if (g_page == kOptions)
-        DrawTextAt(dc, T(L"Cartella di installazione", L"Install folder"),
+      if (g_page == kOptions) {
+        DrawTextAt(dc, T(L"Cartella automatica", L"Automatic folder"),
                    RECT{S(48), S(238), client.right - S(48), S(266)}, RGB(0x9a, 0xa0, 0xa6),
                    g_fontSmall);
+        DrawTextAt(dc, g_installDir.c_str(),
+                   RECT{S(48), S(266), client.right - S(48), S(310)}, RGB(0xf1, 0xf3, 0xf4),
+                   g_font, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_PATH_ELLIPSIS);
+      }
       {
         HBRUSH sep = CreateSolidBrush(RGB(0x2e, 0x31, 0x38));
         RECT line{S(48), client.bottom - S(18), client.right - S(48),
@@ -636,7 +621,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if(checked) DrawTextAt(dc,L"✓",box,RGB(255,255,255),g_fontSmall,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
         DrawTextAt(dc,label,RECT{b.r.left+S(34),b.r.top,b.r.right,b.r.bottom},RGB(0xf1,0xf3,0xf4),g_font,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
       };
-      drawBtn(g_bBrowse,IDC_BROWSE,T(L"Sfoglia…",L"Browse…"),false);
       drawCheck(g_cStart,IDC_START,T(L"Crea collegamento nel menu Start (FraBrowser, senza .exe)",L"Create Start menu shortcut (FraBrowser, no .exe)"),g_optStart);
       drawCheck(g_cDesktop,IDC_DESKTOP,T(L"Crea collegamento sul Desktop",L"Create Desktop shortcut"),g_optDesktop);
       drawCheck(g_cLaunch,IDC_LAUNCH,T(L"Avvia FraBrowser al termine",L"Launch FraBrowser when finished"),g_optLaunch);
@@ -672,7 +656,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: {
       POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-      struct Item{int id;CustomBtn* b;}; Item items[]={{IDC_BROWSE,&g_bBrowse},{IDC_START,&g_cStart},{IDC_DESKTOP,&g_cDesktop},{IDC_LAUNCH,&g_cLaunch},{IDC_KEEPDATA,&g_cKeep},{IDC_BACK,&g_bBack},{IDC_NEXT,&g_bNext},{IDC_CANCEL,&g_bCancel}};
+      struct Item{int id;CustomBtn* b;}; Item items[]={{IDC_START,&g_cStart},{IDC_DESKTOP,&g_cDesktop},{IDC_LAUNCH,&g_cLaunch},{IDC_KEEPDATA,&g_cKeep},{IDC_BACK,&g_bBack},{IDC_NEXT,&g_bNext},{IDC_CANCEL,&g_bCancel}};
       int hit=-1; for(auto&it:items) if(it.b->visible&&it.b->enabled&&PtInRect(&it.b->r,pt)) hit=it.id;
       if(msg==WM_MOUSEMOVE){ if(g_hover!=hit){g_hover=hit;InvalidateRect(hwnd,nullptr,FALSE);} TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,hwnd,0};TrackMouseEvent(&t); }
       else if(msg==WM_LBUTTONDOWN){ if(hit!=-1){g_pressed=hit;g_focusBtn=hit;SetCapture(hwnd);SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);} }
@@ -682,11 +666,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSELEAVE: g_hover=-1; InvalidateRect(hwnd,nullptr,FALSE); return 0;
     case WM_KEYDOWN: {
-      int ids[]={IDC_BROWSE,IDC_START,IDC_DESKTOP,IDC_LAUNCH,IDC_KEEPDATA,IDC_BACK,IDC_NEXT,IDC_CANCEL};
-      auto visible=[&](int id){return id==IDC_BROWSE?g_bBrowse.visible:id==IDC_START?g_cStart.visible:id==IDC_DESKTOP?g_cDesktop.visible:id==IDC_LAUNCH?g_cLaunch.visible:id==IDC_KEEPDATA?g_cKeep.visible:id==IDC_BACK?g_bBack.visible:id==IDC_NEXT?g_bNext.visible&&g_bNext.enabled:g_bCancel.visible;};
-      if(wp==VK_TAB){ int cur=0; for(int i=0;i<8;i++)if(ids[i]==g_focusBtn)cur=i; for(int k=1;k<=8;k++){int id=ids[(cur+(GetKeyState(VK_SHIFT)&0x8000?8-k:k))%8]; if(visible(id)){g_focusBtn=id;break;}} InvalidateRect(hwnd,nullptr,FALSE); return 0;}
+      int ids[]={IDC_START,IDC_DESKTOP,IDC_LAUNCH,IDC_KEEPDATA,IDC_BACK,IDC_NEXT,IDC_CANCEL};
+      auto visible=[&](int id){return id==IDC_START?g_cStart.visible:id==IDC_DESKTOP?g_cDesktop.visible:id==IDC_LAUNCH?g_cLaunch.visible:id==IDC_KEEPDATA?g_cKeep.visible:id==IDC_BACK?g_bBack.visible:id==IDC_NEXT?g_bNext.visible&&g_bNext.enabled:g_bCancel.visible;};
+      if(wp==VK_TAB){ int cur=0; for(int i=0;i<7;i++)if(ids[i]==g_focusBtn)cur=i; for(int k=1;k<=7;k++){int id=ids[(cur+(GetKeyState(VK_SHIFT)&0x8000?7-k:k))%7]; if(visible(id)){g_focusBtn=id;break;}} InvalidateRect(hwnd,nullptr,FALSE); return 0;}
       if(wp==VK_ESCAPE&&g_bCancel.visible){DestroyWindow(hwnd);return 0;}
-      if(wp==VK_RETURN||wp==VK_SPACE){int id=(wp==VK_RETURN&&g_focusBtn==IDC_PATH)?IDC_NEXT:g_focusBtn; if(id==IDC_START)g_optStart=!g_optStart; else if(id==IDC_DESKTOP)g_optDesktop=!g_optDesktop; else if(id==IDC_LAUNCH)g_optLaunch=!g_optLaunch; else if(id==IDC_KEEPDATA)g_keepData=!g_keepData; else if(visible(id))SendMessageW(hwnd,WM_COMMAND,id,0); InvalidateRect(hwnd,nullptr,FALSE); return 0;}
+      if(wp==VK_RETURN||wp==VK_SPACE){int id=g_focusBtn; if(id==IDC_START)g_optStart=!g_optStart; else if(id==IDC_DESKTOP)g_optDesktop=!g_optDesktop; else if(id==IDC_LAUNCH)g_optLaunch=!g_optLaunch; else if(id==IDC_KEEPDATA)g_keepData=!g_keepData; else if(visible(id))SendMessageW(hwnd,WM_COMMAND,id,0); InvalidateRect(hwnd,nullptr,FALSE); return 0;}
       return 0;
     }
     case WM_COMMAND: {
@@ -695,30 +679,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DestroyWindow(hwnd);
       } else if (id == IDC_BACK) {
         ShowPage(kWelcome);
-      } else if (id == IDC_BROWSE) {
-        wchar_t folder[MAX_PATH] = {};
-        BROWSEINFOW bi{};
-        bi.hwndOwner = hwnd;
-        bi.pszDisplayName = folder;
-        bi.lpszTitle = T(L"Scegli la cartella", L"Choose the folder");
-        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-        PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-        if (pidl) {
-          wchar_t path[32768] = {};
-          if (SHGetPathFromIDListW(pidl, path))
-            SetWindowTextW(g_pathEdit, NormalizeInstallDir(path).c_str());
-          CoTaskMemFree(pidl);
-        }
       } else if (id == IDC_NEXT) {
         if (g_page == kWelcome) {
           ShowPage(kOptions);
         } else if (g_page == kOptions) {
-          g_installDir = PathFromEdit();
-
+          g_installDir = DefaultInstallDir();
           if (g_installDir.empty()) {
             MessageBoxW(hwnd,
-                        T(L"Scegli una cartella valida.",
-                          L"Choose a valid folder."),
+                        T(L"Cartella automatica non disponibile.",
+                          L"Automatic folder unavailable."),
                         L"FraBrowser Setup", MB_ICONWARNING);
           } else {
             StartInstallThread();
@@ -785,8 +754,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
     else if (a == L"/start=0") g_optStart = false;
     else if (a == L"/desktop=0") g_optDesktop = false;
     else if (a == L"/launch") g_optLaunch = true;
-    else if (a.rfind(L"/D=", 0) == 0)
-      g_installDir = NormalizeInstallDir(a.substr(3));
   }
   if (argv) LocalFree(argv);
   if (g_silent) {

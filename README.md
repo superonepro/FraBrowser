@@ -4,7 +4,7 @@ Browser per Windows leggero, costruito sul motore **Microsoft Edge WebView2** gi
 
 ## Download
 
-Consigliato: scarica `FraBrowser-Setup.exe` dall'ultima release e segui il wizard (percorso a scelta, collegamenti Start/Desktop, avvio al termine, disinstallazione da Impostazioni di Windows; installazione per-utente, niente admin, aggiornamenti senza perdere dati/cookie).
+Consigliato: scarica `FraBrowser-Setup.exe` dall'ultima release e segui il wizard (cartella automatica `%LOCALAPPDATA%\Programs\FraBrowser`, collegamenti Start/Desktop, avvio al termine, disinstallazione da Impostazioni di Windows; installazione per-utente, niente admin, aggiornamenti senza perdere dati/cookie).
 
 Portable: scarica `FraBrowser-Windows.zip`, estrai tutto in una cartella e apri `FraBrowser.exe`.
 
@@ -18,10 +18,11 @@ Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla p
 - Nuova scheda con saluto, ricerca centrale e scorciatoie personalizzabili
 - Cronologia e preferiti
 - Impostazioni complete: lingua (English di default, Italiano, Español, Français, Deutsch, Português), tema, zoom, motore di ricerca, avvio, homepage, download, privacy, prestazioni
-- **Bottoni Setup custom sempre visibili** (3.4.11): Avanti/Indietro/Annulla/Sfoglia e checkbox disegnati dal parent (arancione/grigio, testo bianco, hover/pressed/focus), hit-test mouse e Tab/Invio/Spazio/Esc; niente BUTTON nativi mimetizzati dal tema scuro.
+- **Cartella Setup automatica** (3.4.12): niente scelta percorso/Sfoglia; Setup installa automaticamente in `%LOCALAPPDATA%\Programs\FraBrowser`, mostra il percorso solo come informazione e lascia scegliere Start/Desktop/avvia al termine.
+- **Bottoni Setup custom sempre visibili** (3.4.11): Avanti/Indietro/Annulla e checkbox disegnati dal parent (arancione/grigio, testo bianco, hover/pressed/focus), hit-test mouse e Tab/Invio/Spazio/Esc; niente BUTTON nativi mimetizzati dal tema scuro.
 - **Bottoni Setup visibili davvero** (3.4.10): fix `WS_CLIPCHILDREN` (il paint del genitore copriva i controlli), footer ancorato sopra il separatore senza minimo fisso, redraw forzato bottoni; verificato in simulazione massimizzato 1920×1080 e DPI 96/120/144/192.
 - **Setup nitido, bottoni sempre visibili** (3.4.9): Setup DPI-aware PerMonitorV2 (manifest + runtime), niente finestra sfocata a scalatura Windows >100%, font/icona alta risoluzione ridisegnati al DPI reale anche cambiando monitor; layout responsive con Avanti/Installa/Fine, Indietro e Annulla sempre nel footer visibile, finestra ridimensionabile e testo non tagliato. Corregge il Setup 3.4.8 con bottoni fuori/clippati e qualità bassissima.
-- **Setup wizard + collegamenti senza .exe** (3.4.8): `FraBrowser-Setup.exe` moderno con percorso a scelta (default per-utente, niente admin), collegamenti Start/Desktop chiamati FraBrowser con icona corretta, avvio al termine e disinstallazione da Impostazioni di Windows; aggiornamento senza perdere dati/cookie. Anche la portable crea/aggiorna gli stessi collegamenti a ogni avvio senza doppioni, disattivabili in Impostazioni → Informazioni e aggiornamenti.
+- **Setup wizard + collegamenti senza .exe** (3.4.8): `FraBrowser-Setup.exe` moderno con cartella automatica per-utente, niente admin, collegamenti Start/Desktop chiamati FraBrowser con icona corretta, avvio al termine e disinstallazione da Impostazioni di Windows; aggiornamento senza perdere dati/cookie. Anche la portable crea/aggiorna gli stessi collegamenti a ogni avvio senza doppioni, disattivabili in Impostazioni → Informazioni e aggiornamenti.
 - **Niente falso installer WebView2** (3.4.7): se il runtime è già presente, un environment lento/occupato alla prima ricerca non avvia più l’installer Microsoft e non nasconde la finestra; retry brevi sullo stesso profilo/cookie con UI viva, installer solo se il runtime non viene davvero rilevato.
 - **Shields**: adblocker in stile Brave con liste EasyList/EasyPrivacy, contatori, whitelist per sito, cosmetic filtering, blocco fingerprinting di base, upgrade HTTPS, blocco invio cookie di terze parti e gestione annunci YouTube pre/mid-roll (overlay nascosto, Salta automatico, mute/accelerazione e ripristino volume)
 - Risparmio memoria: scarto delle schede inattive dopo 5 minuti
