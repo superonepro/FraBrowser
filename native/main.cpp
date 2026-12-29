@@ -1,4 +1,4 @@
-// FraBrowser 3.4.6 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.4.7 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -45,7 +45,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "embedded.h"
 #include "update_zip.h"
 
-const char* const kAppVersion = "3.4.6";
+const char* const kAppVersion = "3.4.7";
 
 namespace {
 
@@ -804,6 +804,8 @@ std::wstring g_lastErrorDetail;
 std::mutex g_logMutex;
 HINSTANCE g_instance = nullptr;
 bool g_bootstrapTried = false;
+bool g_runtimeDetected = false;  // runtime gia presente: mai installer
+bool g_envDiagLogged = false;
 int g_envAttempt = 0;
 
 std::wstring HrHex(HRESULT hr) {
@@ -2514,7 +2516,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.6", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.7", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -2958,7 +2960,7 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.4.6 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.4.7 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4372,7 +4374,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.4.6 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.4.7 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5549,7 +5551,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.4.6 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.4.7 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -5802,6 +5804,7 @@ bool RuntimeAvailable(bool verbose = true) {
     return false;
   }
   g_webview2Version = TakeCoString(versionP);
+  g_runtimeDetected = true;
   if (verbose) LogLine("Runtime WebView2 rilevato, versione " + g_webview2Version);
   return true;
 }
@@ -5943,7 +5946,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.6",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.7",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6098,45 +6101,44 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
   SetErrorDetail(L"creazione environment WebView2 fallita (" +
                  Utf8ToWide(where) + L", tentativo " +
                  std::to_wstring(g_envAttempt) + L"), HRESULT " + HrHex(hr));
-  LogRuntimeDiagnostics();
-  if (g_envAttempt == 1) {
-    // 3.4.6: riprova CON options. Se il processo browser precedente
-    // (estensioni spente) e' ancora vivo sullo stesso profilo, la
-    // creazione con options diverse fallisce finche' non muore:
-    // il vecchio fallback immediato options=nullptr si attaccava
-    // al vecchio environment senza estensioni e il riavvio chiesto
-    // all'utente non serviva a niente (loop).
-    ScheduleEnvRetry(true, 2000, "profilo occupato, riprovo con options");
-    return;
+  // 3.4.7: un environment che non nasce NON significa runtime assente.
+  // Prima, dopo 3 tentativi, FraBrowser nascondeva la finestra e
+  // avviava comunque l'installer Microsoft: ricerca bloccata, finestra
+  // "chiusa" con avviso installazione, poi runtime gia presente e
+  // tutto funzionava. Ora se il runtime e' rilevato l'installer non
+  // parte mai: si aspetta il rilascio del profilo/processo precedente
+  // con retry brevi e UI viva, poi fallback senza options.
+  if (!g_envDiagLogged) {
+    g_envDiagLogged = true;
+    LogRuntimeDiagnostics();
   }
-  if (g_envAttempt == 2) {
-    ScheduleEnvRetry(true, 4000, "profilo stabile, terzo tentativo options");
-    return;
-  }
-  if (!g_bootstrapTried) {
+  const bool runtime = g_runtimeDetected || RuntimeAvailable(false);
+  LogLine(std::string("Environment fallito tentativo ") +
+          std::to_string(g_envAttempt) + ": runtime rilevato=" +
+          (runtime ? "si (niente installer)" : "no"));
+  if (!runtime && !g_bootstrapTried && g_envAttempt >= 3) {
     g_bootstrapTried = true;
-    if (g_hwnd) ShowWindow(g_hwnd, SW_HIDE);
+    // Finestra principale visibile: niente effetto "browser chiuso".
     bool ok = EnsureRuntimeInstalled(g_instance);
     LogLine(std::string("Bootstrap runtime esito: ") + (ok ? "ok" : "fallito"));
     if (g_hwnd) { ShowWindow(g_hwnd, SW_SHOW); UpdateWindow(g_hwnd); }
     StartEnvironment(true);
     return;
   }
-  if (g_envAttempt == 4) {
-    ScheduleEnvRetry(true, 5000, "post-bootstrap, stesso profilo options");
+  if (g_envAttempt <= 4) {
+    const int delays[] = {500, 1000, 2000, 4000};
+    ScheduleEnvRetry(true, delays[g_envAttempt - 1],
+                     "profilo/processo precedente, riprovo con options");
     return;
   }
   if (g_envAttempt == 5) {
-    // Ultima spiaggia: options=nullptr. Il browser parte comunque,
-    // ma senza estensioni in questa sessione: detto chiaro in
-    // pannello/log, niente loop di riavvii inutili.
-    LogLine("Environment: fallback options=nullptr, estensioni "
-            "non disponibili in questa sessione");
-    ScheduleEnvRetry(false, 1000, "ultima spiaggia senza options");
+    LogLine("Environment: fallback options=nullptr per sbloccare "
+            "ricerca/pagine; estensioni possono mancare in sessione");
+    ScheduleEnvRetry(false, 500, "ultima spiaggia senza options");
     return;
   }
   if (g_envAttempt == 6) {
-    ScheduleEnvRetry(false, 5000, "ultima spiaggia, secondo tentativo");
+    ScheduleEnvRetry(false, 2000, "ultima spiaggia, secondo tentativo");
     return;
   }
   ShowRuntimeMissing();
@@ -6393,8 +6395,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.6.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.6.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.7.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.7.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -6423,7 +6425,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   // Solo diagnostica: il gate vero e' la creazione dell'environment
   // (StartEnvironment), con bootstrap runtime solo se quella fallisce.
   // Niente diagnostica registro/file a ogni avvio: solo su errore.
-  RuntimeAvailable(false);
+  g_runtimeDetected = RuntimeAvailable(false);
+  LogLine(std::string("Runtime WebView2 all\'avvio: ") +
+          (g_runtimeDetected ? "gia presente " + g_webview2Version
+                             : "non rilevato"));
 
   WNDCLASSW wc{};
   // Niente CS_HREDRAW/CS_VREDRAW: ridisegno totale a ogni resize.

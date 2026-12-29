@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.4.6 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.4.7 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -53,7 +53,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.4.6 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.4.7 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -62,6 +62,13 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.4.7: niente falso installer WebView2 alla ricerca.
+- Se il runtime WebView2 e' gia' presente, FraBrowser non avvia piu'
+  l'installer Microsoft e non nasconde la finestra quando la prima
+  creazione environment fallisce (profilo/processo precedente ancora
+  in chiusura). Retry brevi con UI viva sullo stesso profilo/cookie,
+  poi fallback senza options per sbloccare ricerca e pagine.
+- Installer solo se il runtime non viene davvero rilevato.
 Novita 3.4.6: estensioni che si installano davvero + icone toolbar.
 - Fix loop riavvio: da Nuova scheda il motore WebView2 non e' ancora
   partito, quindi Installa non chiede piu' il riavvio a vuoto.

@@ -1,4 +1,4 @@
-// FraBrowser 3.4.6 - UI interamente nativa Win32/GDI+ anti-alias.
+// FraBrowser 3.4.7 - UI interamente nativa Win32/GDI+ anti-alias.
 // Toolbar, schede (titlebar integrata stile Chrome), menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
 // principale: nessun controller WebView2 per l'interfaccia. WebView2
@@ -3267,7 +3267,7 @@ bool DownloadFaviconBytes(const std::string& url, std::string& out) {
                              : INTERNET_DEFAULT_HTTP_PORT;
   size_t colon = host.rfind(':');
   if (colon != std::string::npos) port = (INTERNET_PORT)atoi(host.c_str() + colon + 1);
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.6",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.7",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
