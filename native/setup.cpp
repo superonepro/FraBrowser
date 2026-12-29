@@ -1,4 +1,4 @@
-// FraBrowser Setup 3.4.8 - wizard moderno Win32, installazione per-utente.
+// FraBrowser Setup 3.4.9 - wizard moderno Win32, installazione per-utente.
 // Niente admin: default %LOCALAPPDATA%\Programs\FraBrowser.
 // Dati/cookie in %LOCALAPPDATA%\FraBrowser non vengono toccati in
 // installazione/aggiornamento; in disinstallazione si conservano di
@@ -21,7 +21,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "setup_payload.h"  // generato da build.py: exe + LEGGIMI incorporati
 
 namespace {
-const wchar_t* kVersion = L"3.4.8";
+const wchar_t* kVersion = L"3.4.9";
 bool g_italian = true;
 const wchar_t* T(const wchar_t* it, const wchar_t* en) {
   return g_italian ? it : en;
@@ -257,6 +257,9 @@ bool DeleteTree(const std::wstring& dir) {
 // ------------------------------------------------------------ stato wizard
 enum Page { kWelcome, kOptions, kInstalling, kFinish, kUninstall, kDone };
 HWND g_hwnd = nullptr;
+UINT g_dpi = 96;
+HICON g_iconBig = nullptr, g_iconSmall = nullptr;
+int S(int v) { return MulDiv(v, (int)g_dpi, 96); }
 HFONT g_font = nullptr, g_fontBig = nullptr, g_fontSmall = nullptr;
 HBRUSH g_bgBrush = nullptr, g_editBrush = nullptr;
 Page g_page = kWelcome;
@@ -287,6 +290,69 @@ HWND g_pathEdit = nullptr, g_browse = nullptr, g_chkStart = nullptr,
      g_back = nullptr, g_next = nullptr, g_cancel = nullptr,
      g_progressBar = nullptr;
 
+
+void RecreateFonts() {
+  HFONT old[3] = {g_font, g_fontBig, g_fontSmall};
+  auto make = [](int px, int weight, const wchar_t* face) {
+    return CreateFontW(-S(px), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS,
+                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                       DEFAULT_PITCH, face);
+  };
+  g_font = make(17, FW_NORMAL, L"Segoe UI Variable Text");
+  g_fontBig = make(32, FW_SEMIBOLD, L"Segoe UI Variable Display");
+  g_fontSmall = make(14, FW_NORMAL, L"Segoe UI Variable Text");
+  HWND ctrls[] = {g_pathEdit, g_browse, g_chkStart, g_chkDesktop,
+                  g_chkLaunch, g_chkKeep, g_back, g_next, g_cancel};
+  for (HWND c : ctrls)
+    if (c) SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
+  for (HFONT f : old) if (f) DeleteObject(f);
+}
+void ReloadIcons() {
+  HICON oldBig = g_iconBig, oldSmall = g_iconSmall;
+  int big = S(56), small = GetSystemMetricsForDpi(SM_CXSMICON, g_dpi);
+  g_iconBig = (HICON)LoadImageW(GetModuleHandleW(nullptr),
+                                MAKEINTRESOURCEW(1), IMAGE_ICON, big, big,
+                                LR_DEFAULTCOLOR);
+  g_iconSmall = (HICON)LoadImageW(GetModuleHandleW(nullptr),
+                                  MAKEINTRESOURCEW(1), IMAGE_ICON, small,
+                                  small, LR_DEFAULTCOLOR);
+  if (g_hwnd) {
+    if (g_iconBig) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_iconBig);
+    if (g_iconSmall) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_iconSmall);
+  }
+  if (oldBig) DestroyIcon(oldBig);
+  if (oldSmall) DestroyIcon(oldSmall);
+}
+// Layout ancorato al client reale: footer sempre dentro la finestra,
+// a qualsiasi DPI/dimensione. Niente coordinate fisse fuori schermo.
+void LayoutControls() {
+  if (!g_hwnd || !g_next) return;
+  RECT c{}; GetClientRect(g_hwnd, &c);
+  int W = c.right, H = c.bottom, m = S(48);
+  int contentW = std::max(S(280), W - 2 * m);
+  int footerH = S(42), footerY = std::max(S(430), H - S(24) - footerH);
+  int bw = S(118), gap = S(10);
+  int cancelX = W - m - S(96);
+  int nextX = cancelX - gap - bw;
+  int backX = nextX - gap - S(104);
+  auto move = [](HWND h, int x, int y, int w, int hh) {
+    if (h) SetWindowPos(h, HWND_TOP, x, y, w, hh, SWP_NOACTIVATE);
+  };
+  int browseW = S(116);
+  move(g_pathEdit, m, S(268), std::max(S(180), contentW - browseW - gap), S(38));
+  move(g_browse, m + contentW - browseW, S(268), browseW, S(38));
+  move(g_chkStart, m, S(322), contentW, S(30));
+  move(g_chkDesktop, m, S(358), contentW, S(30));
+  move(g_chkLaunch, m, g_page == kFinish ? S(252) : S(394), contentW, S(30));
+  move(g_chkKeep, m, S(252), contentW, S(30));
+  move(g_progressBar, m, S(258), contentW, S(24));
+  move(g_back, backX, footerY, S(104), footerH);
+  move(g_next, nextX, footerY, bw, footerH);
+  move(g_cancel, cancelX, footerY, S(96), footerH);
+  if (g_pathEdit) SendMessageW(g_pathEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                               MAKELPARAM(S(10), S(10)));
+}
 HWND MakeControl(const wchar_t* cls, const wchar_t* text, DWORD style, int x,
                  int y, int w, int h, int id) {
   HWND c = CreateWindowExW(0, cls, text, WS_CHILD | style, x, y, w, h, g_hwnd,
@@ -326,6 +392,8 @@ void ShowPage(Page page) {
   if (page == kFinish)
     SendMessageW(g_chkLaunch, BM_SETCHECK,
                  g_optLaunch ? BST_CHECKED : BST_UNCHECKED, 0);
+  LayoutControls();
+  SetFocus(g_next);
   InvalidateRect(g_hwnd, nullptr, TRUE);
 }
 std::wstring PathFromEdit() {
@@ -459,10 +527,8 @@ void DrawTextAt(HDC dc, const wchar_t* text, RECT r, COLORREF color,
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_CREATE: {
-      g_font = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                           CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                           DEFAULT_PITCH, L"Segoe UI Variable Text");
+      RecreateFonts();
+      ReloadIcons();
       g_fontBig = CreateFontW(-30, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                               DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                               CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -536,21 +602,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       GetClientRect(hwnd, &client);
       FillRect(dc, &client, g_bgBrush);
       HBRUSH accent = CreateSolidBrush(RGB(0xf4, 0x5d, 0x22));
-      RECT bar{0, 0, client.right, 6};
+      RECT bar{0, 0, client.right, std::max(3, S(6))};
       FillRect(dc, &bar, accent);
       DeleteObject(accent);
-      HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
-      if (icon) DrawIconEx(dc, 48, 38, icon, 48, 48, 0, nullptr, DI_NORMAL);
+      if (g_iconBig)
+        DrawIconEx(dc, S(48), S(36), g_iconBig, S(56), S(56), 0, nullptr,
+                   DI_NORMAL);
       std::wstring title =
           g_uninstallMode
               ? T(L"Disinstalla FraBrowser", L"Uninstall FraBrowser")
               : T(L"Installa FraBrowser", L"Install FraBrowser");
-      DrawTextAt(dc, title.c_str(), RECT{112, 42, 690, 82},
+      DrawTextAt(dc, title.c_str(), RECT{S(122), S(38), client.right - S(48), S(84)},
                  RGB(0xf1, 0xf3, 0xf4), g_fontBig, DT_LEFT | DT_VCENTER);
       std::wstring version = std::wstring(L"Versione ") + kVersion +
                              T(L" · per questo utente, niente admin",
                                L" · per-user, no admin needed");
-      DrawTextAt(dc, version.c_str(), RECT{114, 82, 690, 108},
+      DrawTextAt(dc, version.c_str(), RECT{S(124), S(84), client.right - S(48), S(112)},
                  RGB(0x9a, 0xa0, 0xa6), g_fontSmall);
       const wchar_t* body = L"";
       std::wstring dynamic;
@@ -596,13 +663,43 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                    ? T(L"Disinstallazione completata.",
                        L"Uninstallation complete.")
                    : g_status.c_str();
-      DrawTextAt(dc, body, RECT{48, 132, 690, 190}, RGB(0xd8, 0xdb, 0xde),
+      DrawTextAt(dc, body, RECT{S(48), S(132), client.right - S(48), S(232)}, RGB(0xd8, 0xdb, 0xde),
                  g_font);
       if (g_page == kOptions)
         DrawTextAt(dc, T(L"Cartella di installazione", L"Install folder"),
-                   RECT{48, 162, 690, 190}, RGB(0x9a, 0xa0, 0xa6),
+                   RECT{S(48), S(238), client.right - S(48), S(266)}, RGB(0x9a, 0xa0, 0xa6),
                    g_fontSmall);
+      {
+        HBRUSH sep = CreateSolidBrush(RGB(0x2e, 0x31, 0x38));
+        RECT line{S(48), client.bottom - S(82), client.right - S(48),
+                  client.bottom - S(81)};
+        FillRect(dc, &line, sep);
+        DeleteObject(sep);
+      }
       EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_SIZE:
+      LayoutControls();
+      InvalidateRect(hwnd, nullptr, TRUE);
+      return 0;
+    case WM_GETMINMAXINFO: {
+      auto* mmi = (MINMAXINFO*)lp;
+      mmi->ptMinTrackSize.x = S(700);
+      mmi->ptMinTrackSize.y = S(560);
+      return 0;
+    }
+    case WM_DPICHANGED: {
+      g_dpi = HIWORD(wp) ? HIWORD(wp) : 96;
+      RECT* suggested = (RECT*)lp;
+      SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                   suggested->right - suggested->left,
+                   suggested->bottom - suggested->top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
+      RecreateFonts();
+      ReloadIcons();
+      LayoutControls();
+      InvalidateRect(hwnd, nullptr, TRUE);
       return 0;
     }
     case WM_COMMAND: {
@@ -682,6 +779,17 @@ bool HasArg(const wchar_t* cmd, const wchar_t* arg) {
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
+  // PerMonitorV2 anche a runtime (manifest in setup.rc): niente
+  // bitmap-stretch sfocato di Windows a DPI > 100%.
+  if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+    using SetCtxFn = BOOL(WINAPI*)(HANDLE);
+    auto setCtx = (SetCtxFn)GetProcAddress(
+        user32, "SetProcessDpiAwarenessContext");
+    if (setCtx) setCtx((HANDLE)-4);  // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    using GetDpiFn = UINT(WINAPI*)();
+    auto getDpi = (GetDpiFn)GetProcAddress(user32, "GetDpiForSystem");
+    if (getDpi) g_dpi = getDpi();
+  }
   LANGID lang = GetUserDefaultUILanguage();
   g_italian = PRIMARYLANGID(lang) == LANG_ITALIAN;
   CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -715,16 +823,17 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
   wc.lpszClassName = L"FraBrowserSetupWindow";
   wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
   wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+  wc.hbrBackground = CreateSolidBrush(RGB(0x17, 0x18, 0x1c));
   RegisterClassW(&wc);
-  RECT r{0, 0, 738, 540};
-  AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
-                           WS_MINIMIZEBOX,
-                   FALSE);
+  const DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
+                       WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
+  RECT r{0, 0, S(760), S(560)};
+  AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, g_dpi);
   g_hwnd = CreateWindowExW(
       0, wc.lpszClassName,
       g_uninstallMode ? T(L"Disinstalla FraBrowser", L"Uninstall FraBrowser")
                       : L"FraBrowser Setup",
-      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, CW_USEDEFAULT,
+      kStyle, CW_USEDEFAULT,
       CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, nullptr, nullptr,
       instance, nullptr);
   if (!g_hwnd) return 1;
