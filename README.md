@@ -18,6 +18,7 @@ Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla p
 - Nuova scheda con saluto, ricerca centrale e scorciatoie personalizzabili
 - Cronologia e preferiti
 - Impostazioni complete: lingua (English di default, Italiano, Español, Français, Deutsch, Português), tema, zoom, motore di ricerca, avvio, homepage, download, privacy, prestazioni
+- **UI Chrome moderna** (3.5.0): palette scura neutra non blu `#202124/#35363a/#292a2d`, schede con spalle concave fuse nella toolbar, omnibox piatta 32px/raggio 16, menu raggio 8, Nuova scheda piatta con ricerca pillola e scorciatoie circolari, Impostazioni a card raggio 12, icone vettoriali AA DPI. Funzioni, profili, cookie, estensioni, Shields, Setup, updater, animazioni e RAM bassa invariati.
 - **Cartella Setup automatica** (3.4.12): niente scelta percorso/Sfoglia; Setup installa automaticamente in `%LOCALAPPDATA%\Programs\FraBrowser`, mostra il percorso solo come informazione e lascia scegliere Start/Desktop/avvia al termine.
 - **Bottoni Setup custom sempre visibili** (3.4.11): Avanti/Indietro/Annulla e checkbox disegnati dal parent (arancione/grigio, testo bianco, hover/pressed/focus), hit-test mouse e Tab/Invio/Spazio/Esc; niente BUTTON nativi mimetizzati dal tema scuro.
 - **Bottoni Setup visibili davvero** (3.4.10): fix `WS_CLIPCHILDREN` (il paint del genitore copriva i controlli), footer ancorato sopra il separatore senza minimo fisso, redraw forzato bottoni; verificato in simulazione massimizzato 1920×1080 e DPI 96/120/144/192.

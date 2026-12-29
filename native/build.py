@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.4.12 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.0 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -53,7 +53,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.4.12 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.0 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -62,6 +62,13 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.0: UI rifatta in stile Chrome moderno.
+- Palette Chrome scura neutra non blu (#202124/#35363a/#292a2d),
+  schede con spalle concave fuse nella toolbar, omnibox piatta
+  32px raggio 16, menu raggio 8, Nuova scheda piatta con ricerca
+  pillola e scorciatoie circolari, Impostazioni card raggio 12.
+- Icone vettoriali AA DPI, animazioni e tutte le funzioni,
+  profili, cookie, estensioni, Shields, Setup e updater invariati.
 Novita 3.4.12: cartella Setup automatica.
 - Niente scelta percorso/Sfoglia: Setup installa automaticamente in
   %LOCALAPPDATA%\Programs\FraBrowser e mostra il percorso solo come
