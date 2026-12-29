@@ -261,9 +261,10 @@ const ShortcutItem kDefaultShortcuts[] = {
 // ------------------------------------------------------------ utilita' UI
 double Dpi() { return DpiScale(); }
 int S(double v) { return (int)std::lround(v * Dpi()); }
-// 3.5.1: proporzioni Chrome reali, non UI ingigantita. Schede 36px,
-// toolbar 42px, omnibox 30px; prima 42+48=90px di chrome.
-int TabStripH() { return S(36); }
+// 3.5.2: schede con respiro sopra (feedback: troppo strette contro
+// il "soffitto"): strip 44px, scheda alta 36px con 8px di padding
+// superiore, toolbar 42px, omnibox 30px.
+int TabStripH() { return S(44); }
 int ToolbarH() { return S(42); }
 int CaptionButtonW() { return S(44); }
 int64_t TickMs() { return (int64_t)GetTickCount64(); }
@@ -506,6 +507,26 @@ bool FontFamilyAvailable(const wchar_t* family) {
   ReleaseDC(nullptr, dc);
   return ctx.found;
 }
+bool EnsureEmbeddedPoppins() {
+  // BuilderSans (Roblox) e' licenziato solo per UGC Roblox e
+  // promozioni di quell'UGC: non incorporabile legalmente in
+  // FraBrowser. Fallback dichiarato: Poppins Regular/Medium (SIL
+  // OFL 1.1), geometrico simile, incorporato nell'exe e registrato
+  // in memoria per il solo processo. Se la registrazione fallisce,
+  // si torna a Segoe UI Variable/Segoe UI.
+  static int state = -1;
+  if (state >= 0) return state == 1;
+  DWORD added = 0;
+  HANDLE regular = AddFontMemResourceEx(
+      const_cast<unsigned char*>(kPoppinsRegular),
+      (DWORD)kPoppinsRegularSize, nullptr, &added);
+  DWORD addedMedium = 0;
+  HANDLE medium = AddFontMemResourceEx(
+      const_cast<unsigned char*>(kPoppinsMedium),
+      (DWORD)kPoppinsMediumSize, nullptr, &addedMedium);
+  state = (regular && medium && added > 0 && addedMedium > 0) ? 1 : 0;
+  return state == 1;
+}
 HFONT Font(int px, int weight = FW_NORMAL) {
   int scaled = std::max(8, S(px));
   auto key = std::make_pair(scaled, weight);
@@ -517,14 +538,20 @@ HFONT Font(int px, int weight = FW_NORMAL) {
     variableDisplay =
         FontFamilyAvailable(L"Segoe UI Variable Display") ? 1 : 0;
   }
-  const wchar_t* family = px >= 24 && variableDisplay
+  bool poppins = EnsureEmbeddedPoppins();
+  const wchar_t* family = poppins
+                              ? (weight >= FW_MEDIUM ? L"Poppins Medium"
+                                                     : L"Poppins")
+                          : px >= 24 && variableDisplay
                               ? L"Segoe UI Variable Display"
                           : variableText ? L"Segoe UI Variable Text"
                                          : L"Segoe UI";
 #ifndef CLEARTYPE_NATURAL_QUALITY
 #define CLEARTYPE_NATURAL_QUALITY 6
 #endif
-  HFONT f = CreateFontW(-scaled, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+  HFONT f = CreateFontW(-scaled, 0, 0, 0,
+                        poppins && weight >= FW_MEDIUM ? FW_NORMAL : weight,
+                        FALSE, FALSE, FALSE,
                         DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS,
                         CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY,
                         DEFAULT_PITCH | FF_DONTCARE, family);
@@ -537,7 +564,8 @@ void ClearFonts() {
 }
 // 3.4.5: font dedicato e inequivocabile per omnibox e ricerca Nuova
 // scheda. Niente famiglia Variable e niente dipendenza dalla cache
-// generale: Segoe UI 14px scalato DPI, ricreato dopo ClearFonts/DPI.
+// generale: Poppins incorporato 14px scalato DPI (fallback Segoe UI),
+ // ricreato dopo ClearFonts/DPI.
 HFONT EditBarFont() {
   static HFONT cached = nullptr;
   static int cachedPx = 0;
@@ -547,7 +575,8 @@ HFONT EditBarFont() {
   cached = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                        DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS,
                        CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY,
-                       DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                       DEFAULT_PITCH | FF_DONTCARE,
+                       EnsureEmbeddedPoppins() ? L"Poppins" : L"Segoe UI");
   cachedPx = px;
   return cached;
 }
@@ -3443,22 +3472,22 @@ double ComputeTabTargetW() {
   for (auto& t : g_uiTabs)
     if (!t.closing && !t.pinned) ++count;
   for (auto& t : g_uiTabs)
-    if (!t.closing && t.pinned) avail -= S(48);
+    if (!t.closing && t.pinned) avail -= S(52);
   if (count <= 0) return S(180);
   double w = (double)avail / count;
-  return std::max((double)S(48), std::min((double)S(232), w));
+  return std::max((double)S(56), std::min((double)S(248), w));
 }
 void LayoutTabRects() {
   double target = ComputeTabTargetW();
   double x = S(8) - g_tabScroll;
   for (auto& t : g_uiTabs) {
-    t.targetW = t.closing ? 0 : t.pinned ? S(48) : target;
+    t.targetW = t.closing ? 0 : t.pinned ? S(52) : target;
     if (ReducedMotion()) t.animW = t.targetW;
     int w = (int)std::lround(t.animW);
-    t.rect = RECT{(int)std::lround(x), S(5), (int)std::lround(x) + w, TabStripH()};
+    t.rect = RECT{(int)std::lround(x), S(8), (int)std::lround(x) + w, TabStripH()};
     int cs = S(18);
-    t.closeRect = RECT{t.rect.right - cs - S(7), S(11),
-                       t.rect.right - S(7), S(11) + cs};
+    t.closeRect = RECT{t.rect.right - cs - S(8), S(17),
+                       t.rect.right - S(8), S(17) + cs};
     x += t.animW + S(2);
   }
 }
@@ -3469,7 +3498,7 @@ RECT NewTabButtonRect() {
   RECT c = ClientRect(g_hwnd);
   int left = (int)std::lround(x) + S(2);
   left = std::min(left, (int)c.right - CaptionWidth() - S(36));
-  return RECT{left, S(6), left + S(26), S(32)};
+  return RECT{left, S(12), left + S(28), S(40)};
 }
 // Indici in g_extensions da mostrare come icone toolbar (3.4.6):
 // pin scelti dall'utente, oppure in automatico le prime attive.
@@ -3777,86 +3806,86 @@ std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
     items.push_back({id, y, scaled, cs, ce});
     y += scaled;
   };
-  add("title", 48);
+  add("title", 52);
   add("card-profiles", 44, true);
-  add("profile-current", 68);
-  add("profile-actions", 56);
-  add("profile-account", 68);
-  add("profile-export", 56);
-  add("profile-note", 52, false, true);
+  add("profile-current", 76);
+  add("profile-actions", 68);
+  add("profile-account", 80);
+  add("profile-export", 68);
+  add("profile-note", 76, false, true);
   y += S(16);
   add("card-appearance", 44, true);
-  add("language", 56);
-  add("theme", 56);
-  add("accent", 56);
-  add("bookmarksbar", 56);
-  add("forcedark", 56);
-  add("zoom", 56, false, true);
+  add("language", 64);
+  add("theme", 64);
+  add("accent", 64);
+  add("bookmarksbar", 64);
+  add("forcedark", 64);
+  add("zoom", 64, false, true);
   y += S(16);
   add("card-theme", 44, true);
-  add("theme-custom", 56);
-  add("theme-presets", 68);
-  add("theme-colors", 88);
-  add("theme-ntcolors", 68);
-  add("newtabbg", 56);
-  add("themeradius", 56);
-  add("themedensity", 56);
-  add("theme-preview", 156);
-  add("theme-reset", 56, false, true);
+  add("theme-custom", 76);
+  add("theme-presets", 80);
+  add("theme-colors", 108);
+  add("theme-ntcolors", 80);
+  add("newtabbg", 64);
+  add("themeradius", 64);
+  add("themedensity", 64);
+  add("theme-preview", 168);
+  add("theme-reset", 64, false, true);
   y += S(16);
   add("card-search", 44, true);
-  add("engine", 56);
-  add("customsearch", 56, false, true);
+  add("engine", 76);
+  add("customsearch", 76, false, true);
   y += S(16);
   add("card-startup", 44, true);
-  add("startup", 108);
-  add("homepage", 56, false, true);
+  add("startup", 128);
+  add("homepage", 76, false, true);
   y += S(16);
   add("card-download", 44, true);
-  add("downloads", 56, false, true);
+  add("downloads", 76, false, true);
   y += S(16);
   add("card-performance", 44, true);
-  add("memory", 56);
-  add("light", 68);
-  add("hwaccel", 56);
-  if (g_restartNeeded) add("restart", 56);
+  add("memory", 84);
+  add("light", 88);
+  add("hwaccel", 76);
+  if (g_restartNeeded) add("restart", 64);
   items.back().cardEnd = true;
   y += S(16);
   add("card-privacy", 44, true);
-  add("dns", 56);
-  add("tracking", 68);
-  add("autofill", 56);
-  add("passwordsave", 56);
-  add("extensions", 68);
-  add("exportdata", 56);
-  add("importdata", 56);
-  add("clear", 108);
+  add("dns", 64);
+  add("tracking", 76);
+  add("autofill", 64);
+  add("passwordsave", 64);
+  add("extensions", 80);
+  add("exportdata", 76);
+  add("importdata", 76);
+  add("clear", 128);
   if (!g_clearMsg.empty()) add("clearmsg", 32);
   items.back().cardEnd = true;
   y += S(16);
   add("card-shields", 44, true);
-  add("adblock", 56);
-  add("shieldsmode", 56);
-  add("cosmetic", 56);
-  add("fingerprint", 56);
-  add("https", 56);
-  add("cookies", 56);
-  add("lists", 68);
+  add("adblock", 76);
+  add("shieldsmode", 76);
+  add("cosmetic", 76);
+  add("fingerprint", 76);
+  add("https", 64);
+  add("cookies", 76);
+  add("lists", 80);
   if (!g_listMsg.empty()) add("listmsg", 32);
-  add("whitelist-title", 56);
+  add("whitelist-title", 84);
   for (size_t i = 0; i < g_settings.whitelist.size(); ++i)
-    add(("whitelist-" + std::to_string(i)).c_str(), 40);
-  add("whitelist-add", 56, false, true);
+    add(("whitelist-" + std::to_string(i)).c_str(), 48);
+  add("whitelist-add", 64, false, true);
   y += S(16);
   add("card-about", 44, true);
-  add("about", 52);
-  add("update", 68);
+  add("about", 64);
+  add("update", 80);
   if (g_updateUi.state == "downloading" ||
       g_updateUi.state == "installing")
     add("updateprogress", 20);
-  add("autoupdate", 68);
-  add("startshortcut", 68);
-  add("desktopshortcut", 68, false, true);
+  add("autoupdate", 88);
+  add("startshortcut", 80);
+  add("desktopshortcut", 80, false, true);
   y += S(48);
   totalH = y;
   // Precalcola l'intervallo di ogni card: il paint puo' partire dalla
@@ -3912,19 +3941,20 @@ const std::vector<SetItem>& BuildSettingsLayout(int& totalH) {
 }
 bool SettingsHasSidebar() {
   RECT c = ContentRectClient();
-  return c.right - c.left >= S(980);
+  return c.right - c.left >= S(1080);
 }
 RECT SettingsSidebarRect() {
   RECT c = ContentRectClient();
   return RECT{c.left, c.top, c.left + S(248), c.bottom};
 }
 RECT SettingsColumn() {
-  // Chrome Settings 3.5.1: sidebar 248px + colonna contenuto 680px.
-  // Sotto 980px la sidebar sparisce e resta una colonna centrata.
+  // Chrome Settings 3.5.2: sidebar 248px + colonna contenuto 760px.
+  // Sotto 1080px la sidebar sparisce: niente colonna schiacciata con
+  // testi e controlli sovrapposti.
   RECT content = ContentRectClient();
   int availLeft = SettingsHasSidebar() ? content.left + S(248) : content.left;
   int availW = content.right - availLeft;
-  int w = std::min(S(680), std::max(S(280), availW - S(48)));
+  int w = std::min(S(760), std::max(S(280), availW - S(48)));
   int cx = availLeft + availW / 2;
   return RECT{cx - w / 2, content.top, cx + w / 2, content.bottom};
 }
@@ -4426,8 +4456,8 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
             r.bottom - S(7), g_pal.border, 1);
     if (active || hover) PaintChromeTabShape(dc, r, bg);
     int favSize = S(16);
-    RECT fav{r.left + S(11), r.top + S(7), r.left + S(11) + favSize,
-             r.top + S(7) + favSize};
+    RECT fav{r.left + S(12), r.top + S(10), r.left + S(12) + favSize,
+             r.top + S(10) + favSize};
     if (t.loading) {
       double ang = (now % 700) * 360.0 / 700.0;
       IconReload(dc, RECT{fav.left - S(2), fav.top - S(2), fav.right + S(2),
@@ -4702,11 +4732,11 @@ void PaintSwitchRow(HDC dc, RECT r, const std::wstring& label,
                     const std::wstring& desc, bool on,
                     const std::string& id, bool enabled = true) {
   int textRight = r.right - S(20) - S(56);
-  TextC(dc, label, RECT{r.left + S(20), r.top + S(7), textRight, r.top + S(29)},
+  TextC(dc, label, RECT{r.left + S(20), r.top + S(8), textRight, r.top + S(32)},
         enabled ? g_pal.text : g_pal.muted, 13);
   if (!desc.empty())
     TextC(dc, desc,
-          RECT{r.left + S(20), r.top + S(29), textRight, r.bottom - S(4)},
+          RECT{r.left + S(20), r.top + S(34), textRight, r.bottom - S(8)},
           g_pal.muted, 12, FW_NORMAL,
           DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
   RECT sw{r.right - S(20) - S(44), r.top + (r.bottom - r.top - S(24)) / 2,
@@ -5090,12 +5120,12 @@ void PaintSettings(HDC dc, RECT content) {
   }
   auto rowText = [&](RECT r, const std::wstring& label,
                      const std::wstring& desc, int rightPad = 230) {
-    int right = r.right - S(rightPad);
-    TextC(dc, label, RECT{r.left + S(20), r.top + S(7), right, r.top + S(29)},
+    int right = std::max((int)r.left + S(140), (int)r.right - S(rightPad));
+    TextC(dc, label, RECT{r.left + S(20), r.top + S(8), right, r.top + S(32)},
           g_pal.text, 13);
     if (!desc.empty())
       TextC(dc, desc,
-            RECT{r.left + S(20), r.top + S(29), right, r.bottom - S(4)},
+            RECT{r.left + S(20), r.top + S(34), right, r.bottom - S(8)},
             g_pal.muted, 12, FW_NORMAL,
             DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
   };
@@ -5567,8 +5597,8 @@ void PaintSettings(HDC dc, RECT content) {
               L"Su questi siti annunci e tracker non vengono bloccati", 20);
       if (g_settings.whitelist.empty())
         TextC(dc, L"Nessun sito in whitelist",
-              RECT{r.left + S(20), r.bottom - S(24), r.right - S(20),
-                   r.bottom},
+              RECT{r.left + S(20), r.bottom - S(28), r.right - S(20),
+                   r.bottom - S(6)},
               g_pal.muted, 13);
     } else if (id.rfind("whitelist-", 0) == 0 && id != "whitelist-add") {
       int idx = atoi(id.c_str() + 10);

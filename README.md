@@ -12,12 +12,13 @@ Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla p
 
 ## Funzioni
 
-- Interfaccia interamente nativa Windows moderna (Win32/GDI+ con anti-aliasing, icone vettoriali, ombre morbide, Segoe UI Variable; 3.3.1): WebView2 solo per le pagine web, environment lazy alla prima navigazione
+- Interfaccia interamente nativa Windows moderna (Win32/GDI+ con anti-aliasing, icone vettoriali, ombre morbide, Poppins incorporato; 3.5.2): WebView2 solo per le pagine web, environment lazy alla prima navigazione
 - Schede multiple con animazioni nella titlebar integrata stile Chrome, stessa riga dei pulsanti finestra; barra indirizzi con ricerca
 - Tema scuro grigio (non blu), tema chiaro e sistema; vero schermo intero OS per i video (Esc esce, finestra ripristinata)
 - Nuova scheda con saluto, ricerca centrale e scorciatoie personalizzabili
 - Cronologia e preferiti
 - Impostazioni complete: lingua (English di default, Italiano, Español, Français, Deutsch, Português), tema, zoom, motore di ricerca, avvio, homepage, download, privacy, prestazioni
+- **Schede con respiro + Impostazioni senza sovrapposizioni + font geometrico** (3.5.2): strip schede 44px con 8px di padding sopra la scheda (niente tab contro il soffitto), larghezza max 248px; Impostazioni colonna 760px, sidebar solo sopra 1080px, righe 64–88px con etichette/descrizioni separate (niente testi sovrapposti). BuilderSans è licenziato da Roblox solo per contenuti Roblox, quindi non incorporabile legalmente in FraBrowser: fallback dichiarato **Poppins Regular/Medium** (SIL OFL 1.1, `native/assets/LICENSE-Poppins.txt`) incorporato nell'exe e registrato in memoria per il solo processo, fallback Segoe UI se la registrazione fallisce.
 - **Proporzioni Chrome + Impostazioni rifatte** (3.5.1): schede 36px, toolbar 42px, omnibox 30px, Nuova scheda proporzionata; Impostazioni stile Chrome con sidebar di navigazione cliccabile, colonna 680px, card raggio 8, righe 56px e controlli 32px, tutte le impostazioni esistenti funzionanti. Niente striscia nera nella ricerca centrale: pillola ed EDIT condividono esattamente lo stesso sfondo.
 - **UI Chrome moderna** (3.5.0): palette scura neutra non blu `#202124/#35363a/#292a2d`, schede con spalle concave fuse nella toolbar, omnibox piatta 32px/raggio 16, menu raggio 8, Nuova scheda piatta con ricerca pillola e scorciatoie circolari, Impostazioni a card raggio 12, icone vettoriali AA DPI. Funzioni, profili, cookie, estensioni, Shields, Setup, updater, animazioni e RAM bassa invariati.
 - **Cartella Setup automatica** (3.4.12): niente scelta percorso/Sfoglia; Setup installa automaticamente in `%LOCALAPPDATA%\Programs\FraBrowser`, mostra il percorso solo come informazione e lascia scegliere Start/Desktop/avvia al termine.

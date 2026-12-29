@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.1 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
-import os, subprocess, sys, zipfile, shutil
+"""Build FraBrowser 3.5.2 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
 NATIVE = os.path.join(ROOT, 'native')
@@ -17,13 +17,29 @@ def embed(name, path):
     lines.append(f'static const size_t {name}Size = {len(data)};')
     return '\n'.join(lines), len(data)
 
+def ensure_font_assets():
+    # Nel repo (snapshot UTF-8) i font viaggiano in .b64; in locale
+    # vengono decodificati una volta in assets/*.ttf.
+    for name in ('Poppins-Regular', 'Poppins-Medium'):
+        ttf = os.path.join(NATIVE, 'assets', name + '.ttf')
+        b64 = ttf + '.b64'
+        if not os.path.exists(ttf) and os.path.exists(b64):
+            os.makedirs(os.path.dirname(ttf), exist_ok=True)
+            with open(b64, 'rb') as f:
+                data = base64.b64decode(f.read())
+            with open(ttf, 'wb') as f:
+                f.write(data)
+
 def main():
+    ensure_font_assets()
     parts = ['#pragma once', '#include <cstddef>']
     total = {}
     for name, path in [
         ('kLoaderDll', os.path.join(ROOT, 'webview2/sdk/build/native/x64/WebView2Loader.dll')),
         ('kShieldsJs', os.path.join(NATIVE, 'shields.js')),
         ('kBootstrapperExe', os.path.join(NATIVE, 'assets/MicrosoftEdgeWebview2Setup.exe')),
+        ('kPoppinsRegular', os.path.join(NATIVE, 'assets/Poppins-Regular.ttf')),
+        ('kPoppinsMedium', os.path.join(NATIVE, 'assets/Poppins-Medium.ttf')),
     ]:
         code, size = embed(name, path)
         parts.append(code)
@@ -53,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.1 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.2 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -62,14 +78,23 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.2: schede con respiro, Impostazioni senza sovrapposizioni,
+font geometrico incorporato.
+- Schede piu alte/larghe: strip 44px con 8px sopra la scheda
+  (niente piu tab contro il soffitto), larghezza max 248px.
+- Impostazioni: colonna 760px, sidebar solo sopra 1080px, righe
+  piu alte (64-88px) e descrizioni separate dalle etichette:
+  niente testi sovrapposti anche con descrizioni su due righe.
+- Font: BuilderSans e' licenziato da Roblox solo per contenuti
+  Roblox, quindi non e' incorporabile legalmente in FraBrowser.
+  Fallback dichiarato e incorporato nell'exe: Poppins Regular/
+  Medium (SIL Open Font License 1.1, vedi LICENSE-Poppins.txt),
+  registrato in memoria per il solo processo; se fallisce,
+  fallback Segoe UI.
 Novita 3.5.1: proporzioni Chrome e Impostazioni rifatte.
-- Chrome compatto: schede 36px, toolbar 42px, omnibox 30px,
-  Nuova scheda logo/ricerca/scorciatoie proporzionati.
-- Impostazioni stile Chrome: sidebar di navigazione cliccabile,
-  colonna 680px, card raggio 8, righe 56px e controlli 32px;
-  tutte le impostazioni e i click esistenti restano funzionanti.
-- Niente striscia nera nella ricerca centrale: pillola ed EDIT
-  usano esattamente lo stesso colore di sfondo.
+- Chrome compatto: schede 36px, toolbar 42px, omnibox 30px.
+- Impostazioni stile Chrome con sidebar cliccabile.
+- Niente striscia nera nella ricerca centrale.
 Novita 3.5.0: UI rifatta in stile Chrome moderno.
 - Palette Chrome scura neutra non blu (#202124/#35363a/#292a2d),
   schede con spalle concave fuse nella toolbar, omnibox piatta
@@ -250,11 +275,15 @@ Cookie/login, updater, RAM e velocita UI come 3.0.7.
 """
     with open(os.path.join(DIST, 'LEGGIMI.txt'), 'w') as f:
         f.write(leggimi)
+    shutil.copyfile(os.path.join(NATIVE, 'assets', 'LICENSE-Poppins.txt'),
+                    os.path.join(DIST, 'LICENSE-Poppins.txt'))
 
     os.makedirs(os.path.dirname(OUT_ZIP), exist_ok=True)
     with zipfile.ZipFile(OUT_ZIP, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.write(exe, 'FraBrowser/FraBrowser.exe')
         z.write(os.path.join(DIST, 'LEGGIMI.txt'), 'FraBrowser/LEGGIMI.txt')
+        z.write(os.path.join(DIST, 'LICENSE-Poppins.txt'),
+                'FraBrowser/LICENSE-Poppins.txt')
     print('zip bytes:', os.path.getsize(OUT_ZIP))
 
     # Setup wizard con payload incorporato (exe + LEGGIMI appena creati).
