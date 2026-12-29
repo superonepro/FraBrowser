@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.4.5 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.4.6 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -53,7 +53,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.4.5 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.4.6 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -62,6 +62,18 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.4.6: estensioni che si installano davvero + icone toolbar.
+- Fix loop riavvio: da Nuova scheda il motore WebView2 non e' ancora
+  partito, quindi Installa non chiede piu' il riavvio a vuoto.
+  Estensioni attive di default; se un riavvio serve davvero, la
+  richiesta viene salvata e l'installazione riparte da sola dopo.
+- Retry environment con options (il vecchio processo browser senza
+  estensioni non blocca piu' quello nuovo), diagnostica visibile
+  nel pannello Estensioni con Apri log / Copia diagnostica.
+- Icone estensioni in toolbar con pin (Fissa/Stacca nel pannello),
+  pulsante overflow puzzle, click = popup in finestra dedicata o
+  pagina opzioni. Badge numerici: WebView2 non li espone, niente
+  conteggi finti (solo punto di stato e tooltip col nome).
 Novita 3.4.5: testo barre normale e visibile.
 - Barra indirizzi sopra e ricerca centrale Nuova scheda: font
   Segoe UI 15px dedicato, striscia EDIT centrata e generosa,

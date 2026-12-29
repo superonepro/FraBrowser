@@ -1,4 +1,4 @@
-// FraBrowser 3.4.5 - UI interamente nativa Win32/GDI+ anti-alias.
+// FraBrowser 3.4.6 - UI interamente nativa Win32/GDI+ anti-alias.
 // Toolbar, schede (titlebar integrata stile Chrome), menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
 // principale: nessun controller WebView2 per l'interfaccia. WebView2
@@ -64,7 +64,8 @@ struct Hit {
   RECT r{};
   std::string id;
   int64_t data = 0;
-  const wchar_t* tip = nullptr;  // solo letterali: niente allocazioni paint
+  const wchar_t* tip = nullptr;  // letterali, oppure tipOwned sotto
+  std::wstring tipOwned;         // tooltip dinamico (nomi estensioni)
 };
 struct Palette {
   COLORREF strip, toolbar, tabActive, tabHover, pill, pillFocus, text, muted;
@@ -654,6 +655,8 @@ struct ExtPanelGeom {
   RECT info{};
   RECT tabResults{};
   RECT tabInstalled{};
+  RECT diagLog{};
+  RECT diagCopy{};
   int listTop = 0;
   int itemH = 0;
   std::string storeId;
@@ -683,12 +686,15 @@ ExtPanelGeom ExtPanelGeometry(RECT pr) {
     g.openSearch = RECT{pr.left + S(16), y, pr.right - S(16), y + S(36)};
     y += S(44);
   }
-  g.info = RECT{pr.left + S(16), y, pr.right - S(16), y + S(52)};
-  y += S(56);
+  g.info = RECT{pr.left + S(16), y, pr.right - S(16), y + S(64)};
+  y += S(68);
   int mid = (pr.left + pr.right) / 2;
   g.tabResults = RECT{pr.left + S(16), y, mid - S(4), y + S(34)};
   g.tabInstalled = RECT{mid + S(4), y, pr.right - S(16), y + S(34)};
-  g.listTop = y + S(42);
+  y += S(40);
+  g.diagLog = RECT{pr.left + S(16), y, mid - S(4), y + S(30)};
+  g.diagCopy = RECT{mid + S(4), y, pr.right - S(16), y + S(30)};
+  g.listTop = y + S(38);
   g.itemH = DensityPx(g_extShowResults ? 104 : 78);
   return g;
 }
@@ -1052,6 +1058,13 @@ Json SettingsJson() {
   s.Set("autofill", Json::MakeBool(g_settings.autofill));
   s.Set("passwordSave", Json::MakeBool(g_settings.passwordSave));
   s.Set("extensions", Json::MakeBool(g_settings.extensions));
+  s.Set("extPinsSet", Json::MakeBool(g_settings.extPinsSet));
+  {
+    Json pins = Json::MakeArr();
+    for (const std::string& pin : g_settings.pinnedExtensions)
+      pins.arr.push_back(Json::MakeStr(pin));
+    s.Set("pinnedExtensions", std::move(pins));
+  }
   s.Set("accent", Json::MakeStr(g_settings.accent));
   s.Set("forceDark", Json::MakeBool(g_settings.forceDark));
   s.Set("trackingPrevention", Json::MakeBool(g_settings.trackingPrevention));
@@ -3123,6 +3136,8 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
         }
         if (RectContains(g.tabResults, p)) { out = {g.tabResults, "extension-tab-results", 0, nullptr}; return true; }
         if (RectContains(g.tabInstalled, p)) { out = {g.tabInstalled, "extension-tab-installed", 0, nullptr}; return true; }
+        if (RectContains(g.diagLog, p)) { out = {g.diagLog, "extension-diag-log", 0, nullptr}; return true; }
+        if (RectContains(g.diagCopy, p)) { out = {g.diagCopy, "extension-diag-copy", 0, nullptr}; return true; }
         int top = g.listTop, itemH = g.itemH;
         if (p.y >= top && g_extShowResults && !g_extSearchResults.empty()) {
           int idx = (p.y - top + g_panelScroll) / itemH;
@@ -3144,16 +3159,19 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
           if (idx >= 0 && idx < (int)g_extensions.size()) {
             int y = top + idx * itemH - g_panelScroll;
             RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
-            RECT toggle{r.left + S(10), r.bottom - S(34), r.left + S(94), r.bottom - S(6)};
-            RECT update{r.left + S(102), r.bottom - S(34), r.left + S(186), r.bottom - S(6)};
-            RECT remove{r.right - S(86), r.bottom - S(34), r.right - S(10), r.bottom - S(6)};
+            RECT toggle{r.left + S(10), r.bottom - S(34), r.left + S(86), r.bottom - S(6)};
+            RECT update{r.left + S(92), r.bottom - S(34), r.left + S(168), r.bottom - S(6)};
+            RECT pin{r.left + S(174), r.bottom - S(34), r.left + S(230), r.bottom - S(6)};
+            RECT remove{r.right - S(80), r.bottom - S(34), r.right - S(10), r.bottom - S(6)};
             if (RectContains(toggle, p)) { out = {toggle, "extension-toggle", idx, nullptr}; return true; }
             if (g_extensions[(size_t)idx].source == "webstore" &&
                 RectContains(update, p)) {
               out = {update, "extension-update", idx, nullptr};
               return true;
             }
+            if (RectContains(pin, p)) { out = {pin, "extension-pin", idx, nullptr}; return true; }
             if (RectContains(remove, p)) { out = {remove, "extension-remove", idx, nullptr}; return true; }
+            if (RectContains(r, p)) { out = {r, "extension-action", idx, nullptr}; return true; }
           }
         }
         return false;
@@ -3249,7 +3267,7 @@ bool DownloadFaviconBytes(const std::string& url, std::string& out) {
                              : INTERNET_DEFAULT_HTTP_PORT;
   size_t colon = host.rfind(':');
   if (colon != std::string::npos) port = (INTERNET_PORT)atoi(host.c_str() + colon + 1);
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.5",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.6",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -3301,6 +3319,59 @@ void RequestFavicon(const std::string& url) {
       delete done;
     }
   }).detach();
+}
+// Icona estensione da file locale (manifest icons/action): cache
+// HBITMAP per percorso, fallback iniziale su cerchio accentato.
+std::map<std::wstring, HBITMAP> g_extIconCache;
+void DrawExtIcon(HDC dc, const ExtensionItem& e, RECT r) {
+  HBITMAP bmp = nullptr;
+  if (!e.folderAbs.empty() && !e.iconPath.empty()) {
+    std::wstring rel = W(e.iconPath);
+    for (wchar_t& c : rel)
+      if (c == L'/') c = L'\\';
+    std::wstring path = e.folderAbs + L"\\" + rel;
+    auto it = g_extIconCache.find(path);
+    if (it != g_extIconCache.end()) {
+      bmp = it->second;
+    } else if (g_extIconCache.size() < 64) {
+      std::string bytes;
+      if (ReadFileBytes(path, bytes) && bytes.size() <= 2 * 1024 * 1024)
+        bmp = BitmapFromBytes(bytes);
+      g_extIconCache[path] = bmp;  // anche nullptr: niente retry a paint
+    }
+  }
+  if (bmp) {
+    BITMAP bm{};
+    GetObject(bmp, sizeof(bm), &bm);
+    if (bm.bmWidth > 0 && bm.bmHeight > 0) {
+      ShapeGraphics sg(dc);
+      if (sg) {
+        Gdiplus::Bitmap gb(bmp, nullptr);
+        if (gb.GetLastStatus() == Gdiplus::Ok) {
+          sg.g->DrawImage(&gb, (float)r.left, (float)r.top,
+                          (float)(r.right - r.left),
+                          (float)(r.bottom - r.top));
+          return;
+        }
+      }
+    }
+  }
+  CircleC(dc, r, AccentColor());
+  std::wstring initial = W(InitialAvatar(e.name.empty() ? e.id : e.name));
+  TextRaw(dc, initial, r, ContrastText(AccentColor()), 12, FW_SEMIBOLD,
+          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+void IconPuzzle(HDC dc, RECT r, COLORREF c) {
+  int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+  int a = S(7);
+  RoundRectC(dc, RECT{cx - a, cy - a, cx, cy}, S(3), c);
+  RoundRectC(dc, RECT{cx + S(1), cy - a, cx + a + S(1), cy}, S(3),
+             g_pal.muted);
+  RoundRectC(dc, RECT{cx - a, cy + S(1), cx, cy + a + S(1)}, S(3),
+             g_pal.muted);
+  RoundRectC(dc, RECT{cx + S(1), cy + S(1), cx + a + S(1), cy + a + S(1)},
+             S(3), c);
+  CircleC(dc, RECT{cx - S(3), cy - a - S(3), cx + S(3), cy - a + S(3)}, c);
 }
 void DrawFavicon(HDC dc, const std::string& url, RECT r) {
   auto it = g_faviconCache.find(url);
@@ -3384,9 +3455,39 @@ RECT NewTabButtonRect() {
   left = std::min(left, (int)c.right - CaptionWidth() - S(36));
   return RECT{left, S(10), left + S(28), S(38)};
 }
+// Indici in g_extensions da mostrare come icone toolbar (3.4.6):
+// pin scelti dall'utente, oppure in automatico le prime attive.
+// Badge numerici: WebView2 non espone badge/popup API, quindi niente
+// conteggi finti: solo icona, punto di stato e tooltip col nome.
+std::vector<size_t> ToolbarExtIndices() {
+  std::vector<size_t> out;
+  if (g_profileLocked) return out;
+  RECT c = ClientRect(g_hwnd);
+  size_t cap = c.right < S(760) ? 0 : c.right < S(980) ? 2 : 6;
+  if (g_settings.extPinsSet) {
+    for (const std::string& pin : g_settings.pinnedExtensions) {
+      for (size_t i = 0; i < g_extensions.size(); ++i)
+        if (ToLower(g_extensions[i].id) == pin) out.push_back(i);
+      if (out.size() >= cap) break;
+    }
+  } else {
+    for (size_t i = 0; i < g_extensions.size() && out.size() < cap; ++i)
+      if (g_extensions[i].enabled) out.push_back(i);
+  }
+  if (out.size() > cap) out.resize(cap);
+  return out;
+}
+bool ExtIsPinned(const std::string& id) {
+  std::vector<size_t> shown = ToolbarExtIndices();
+  for (size_t i : shown)
+    if (ToLower(g_extensions[i].id) == ToLower(id)) return true;
+  return false;
+}
 struct ToolbarGeom {
   RECT back, fwd, reload, home, omni, lock, star, shield, history, bookmarks,
-      downloads, profile, menu;
+      downloads, profile, menu, extPuzzle;
+  std::vector<RECT> extIcons;
+  std::vector<size_t> extIndices;
 };
 ToolbarGeom GetToolbarGeom() {
   RECT c = ClientRect(g_hwnd);
@@ -3402,7 +3503,11 @@ ToolbarGeom GetToolbarGeom() {
   g.fwd = btn();
   g.reload = btn();
   g.home = btn();
-  int rightButtons = S(32) * 6 + S(2) * 5 + S(8);
+  g.extIndices = ToolbarExtIndices();
+  int extButtons = (int)g.extIndices.size() +
+                   (!g_extensions.empty() && !g_profileLocked ? 1 : 0);
+  int rightCount = 6 + extButtons;
+  int rightButtons = S(32) * rightCount + S(2) * (rightCount - 1) + S(8);
   int omniLeft = x + S(6);
   int omniRight = c.right - rightButtons - S(6);
   g.omni = RECT{omniLeft, S(42) + S(6), std::max(omniLeft + S(80), omniRight),
@@ -3417,6 +3522,9 @@ ToolbarGeom GetToolbarGeom() {
     x += h + S(2);
     return r;
   };
+  for (size_t i = 0; i < g.extIndices.size(); ++i)
+    g.extIcons.push_back(rbtn());
+  if (!g_extensions.empty() && !g_profileLocked) g.extPuzzle = rbtn();
   g.shield = rbtn();
   g.history = rbtn();
   g.bookmarks = rbtn();
@@ -3456,6 +3564,10 @@ void EnsureMainHits() {
   mix(tg.bookmarks.left); mix(tg.downloads.left); mix(tg.profile.left);
   mix(tg.menu.left);
   mix(tg.menu.right); mix(g_settings.bookmarksBar ? 1 : 0);
+  mix((int64_t)g_extensions.size());
+  mix(g_settings.extPinsSet ? 1 : 0);
+  for (size_t i : tg.extIndices) mix((int64_t)i + 1);
+  for (const auto& e : g_extensions) mix(e.enabled ? 1 : 0);
   mix((int64_t)g_downloads.size()); mix((int64_t)g_bookmarks.size());
   static uint64_t lastSig = 0;
   static bool lastSet = false;
@@ -3489,6 +3601,17 @@ void EnsureMainHits() {
   g_mainHits.push_back({tg.star, "star", 0,
                         isBm ? L"Rimuovi dai preferiti (Ctrl+D)"
                              : L"Aggiungi ai preferiti (Ctrl+D)"});
+  for (size_t k = 0; k < tg.extIcons.size(); ++k) {
+    size_t idx = tg.extIndices[k];
+    Hit hit{tg.extIcons[k], "ext-icon", (int64_t)idx, nullptr};
+    const auto& e = g_extensions[idx];
+    hit.tipOwned = W(e.name.empty() ? e.id : e.name);
+    if (!e.enabled || !e.inProfile) hit.tipOwned += L" (non attiva)";
+    g_mainHits.push_back(std::move(hit));
+  }
+  if (!g_extensions.empty() && !g_profileLocked)
+    g_mainHits.push_back({tg.extPuzzle, "ext-puzzle", 0,
+                          L"Estensioni (overflow e pin)"});
   g_mainHits.push_back({tg.shield, "shield", 0,
                         L"Shields: annunci e tracker bloccati"});
   g_mainHits.push_back({tg.history, "history", 0, L"Cronologia"});
@@ -4378,6 +4501,33 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   AddHit(g_mainHits, tg.star, "star", 0,
          isBm ? L"Rimuovi dai preferiti (Ctrl+D)"
               : L"Aggiungi ai preferiti (Ctrl+D)");
+  // Icone estensioni pinnate + overflow puzzle (3.4.6).
+  for (size_t k = 0; k < tg.extIcons.size(); ++k) {
+    size_t idx = tg.extIndices[k];
+    const auto& e = g_extensions[idx];
+    RECT btn = tg.extIcons[k];
+    if (HitHovered("ext-icon", (int64_t)idx)) CircleC(dc, btn, g_pal.hover);
+    RECT icon = btn;
+    InflateRect(&icon, -S(6), -S(6));
+    DrawExtIcon(dc, e, icon);
+    // Punto di stato (niente badge numerici: WebView2 non li espone).
+    CircleC(dc,
+            RECT{btn.right - S(9), btn.bottom - S(9), btn.right - S(2),
+                 btn.bottom - S(2)},
+            e.enabled && e.inProfile ? RGB(0x1e, 0x8e, 0x3e)
+                                     : g_pal.muted,
+            g_pal.toolbar, 1);
+    Hit hit{btn, "ext-icon", (int64_t)idx, nullptr};
+    hit.tipOwned = W(e.name.empty() ? e.id : e.name);
+    if (!e.enabled || !e.inProfile) hit.tipOwned += L" (non attiva)";
+    if (g_buildHits) g_mainHits.push_back(std::move(hit));
+  }
+  if (!g_extensions.empty() && !g_profileLocked) {
+    if (HitHovered("ext-puzzle")) CircleC(dc, tg.extPuzzle, g_pal.hover);
+    IconPuzzle(dc, tg.extPuzzle, g_pal.text);
+    AddHit(g_mainHits, tg.extPuzzle, "ext-puzzle", 0,
+           L"Estensioni (overflow e pin)");
+  }
   // Shields + badge.
   std::string host = active && active->kind == TabKind::Web
                          ? HostOfUrl(active->url)
@@ -5934,16 +6084,15 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
   else if (g_extShowResults && !g_extSearchMsg.empty())
     info = g_extSearchMsg;
   else
-    info = g_settings.extensions
-        ? "Cerca un'estensione o incolla link Web Store o ID. "
-          "Controlla i permessi prima di confermare."
-        : "Estensioni spente: attivale in Impostazioni e riavvia.";
+    info = ExtDiagnosticsText();
   TextC(dc, W(info), g.info, g_pal.muted, 12, FW_NORMAL,
         DT_LEFT | DT_TOP | DT_WORDBREAK);
   PaintButton(dc, g.tabResults, L"Risultati", "extension-tab-results",
               g_extShowResults);
   PaintButton(dc, g.tabInstalled, L"Installate", "extension-tab-installed",
               !g_extShowResults);
+  PaintButton(dc, g.diagLog, L"Apri log", "extension-diag-log");
+  PaintButton(dc, g.diagCopy, L"Copia diagnostica", "extension-diag-copy");
   int top = g.listTop, itemH = g.itemH;
   int viewH = pr.bottom - top - S(12);
   size_t count = g_extShowResults ? g_extSearchResults.size()
@@ -6022,8 +6171,13 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
       int y = top + (int)i * itemH - g_panelScroll;
       RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
       if (r.bottom < top || r.top > pr.bottom) continue;
+      if (HitHovered("extension-action", (int64_t)i))
+        RoundRectC(dc, r, S(11), g_pal.hover);
+      RECT eicon{r.left + S(10), r.top + S(8), r.left + S(42),
+                 r.top + S(40)};
+      DrawExtIcon(dc, e, eicon);
       TextRaw(dc, W(e.name.empty() ? e.id : e.name),
-              RECT{r.left + S(10), r.top + S(5), r.right - S(10),
+              RECT{r.left + S(50), r.top + S(5), r.right - S(10),
                    r.top + S(27)},
               g_pal.text, 13);
       std::string sub = e.inProfile
@@ -6034,22 +6188,29 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
       if (!e.version.empty()) sub += " · v" + e.version;
       else sub += " · " + e.id;
       if (e.hasPopup) sub += " · popup";
+      if (!e.popupPath.empty()) sub += " · click: popup";
+      else if (!e.optionsPath.empty()) sub += " · click: opzioni";
       TextC(dc, W(sub),
-            RECT{r.left + S(10), r.top + S(27), r.right - S(10),
+            RECT{r.left + S(50), r.top + S(27), r.right - S(10),
                  r.top + S(47)},
             g_pal.muted, 12);
-      RECT toggle{r.left + S(10), r.bottom - S(34), r.left + S(94),
+      RECT toggle{r.left + S(10), r.bottom - S(34), r.left + S(86),
                   r.bottom - S(6)};
       PaintButton(dc, toggle, e.enabled ? L"Disattiva" : L"Attiva",
                   "extension-toggle", false, false, e.inProfile,
                   (int64_t)i);
       if (e.source == "webstore") {
-        RECT update{r.left + S(102), r.bottom - S(34), r.left + S(186),
+        RECT update{r.left + S(92), r.bottom - S(34), r.left + S(168),
                     r.bottom - S(6)};
         PaintButton(dc, update, L"Aggiorna", "extension-update", false,
                     false, !g_extensionBusy, (int64_t)i);
       }
-      RECT remove{r.right - S(86), r.bottom - S(34), r.right - S(10),
+      RECT pin{r.left + S(174), r.bottom - S(34), r.left + S(230),
+               r.bottom - S(6)};
+      PaintButton(dc, pin, ExtIsPinned(e.id) ? L"Stacca" : L"Fissa",
+                  "extension-pin", ExtIsPinned(e.id), false, true,
+                  (int64_t)i);
+      RECT remove{r.right - S(80), r.bottom - S(34), r.right - S(10),
                   r.bottom - S(6)};
       PaintButton(dc, remove, L"Rimuovi", "extension-remove", false, true,
                   true, (int64_t)i);
@@ -6514,8 +6675,8 @@ void HideTooltip() {
 }
 void ScheduleTooltip(const Hit* hit, RECT anchorClient) {
   HideTooltip();
-  if (!hit || !hit->tip || !*hit->tip) return;
-  g_tooltipText = hit->tip;
+  if (!hit || ((!hit->tip || !*hit->tip) && hit->tipOwned.empty())) return;
+  g_tooltipText = hit->tipOwned.empty() ? hit->tip : hit->tipOwned;
   g_tooltipAnchor = anchorClient;
   SetTimer(g_hwnd, TIMER_TOOLTIP, 450, nullptr);
 }
@@ -7228,7 +7389,10 @@ void SwitchProfile(const std::string& profileId, bool alreadyUnlocked,
   g_activeWebProfile = target->webProfile;
   g_profileLocked = false;
   ApplyProfileData(target->data);
+  g_extensions.clear();
+  LoadToolbarExtMetadata();
   StartProfileTabs(wasSettings);
+  RefreshExtensions();
   RefreshProfileChrome();
   SaveData();
   FlushSaveDataAsync();
@@ -7708,6 +7872,9 @@ void PickThemeColor(const std::string& field) {
   if (field == "accent") g_settings.accent = "custom";
   ApplySettingsChange(false);
 }
+bool EnsureExtensionsReadyOrPrompt(const std::string& pendingId = "",
+                                   const std::string& pendingFolder = "",
+                                   bool pendingIsUpdate = false);
 void PickExtensionFolder() {
   g_extensionModalOpen = true;
   BROWSEINFOW bi{};
@@ -7724,20 +7891,30 @@ void PickExtensionFolder() {
     return;
   }
   wchar_t path[MAX_PATH] = {};
-  if (SHGetPathFromIDListW(pidl, path)) AddExtensionFromFolder(path);
+  bool got = SHGetPathFromIDListW(pidl, path) != FALSE;
   CoTaskMemFree(pidl);
+  if (!got) return;
+  if (EnsureExtensionsReadyOrPrompt("", U(path), false))
+    AddExtensionFromFolder(path);
 }
-// Estensioni spente o impostazione cambiata senza riavvio: proponi di
-// attivarle e riavviare subito (l'installazione va ripetuta dopo).
-bool EnsureExtensionsReadyOrPrompt() {
+// Estensioni spente o motore nato senza: proponi attivazione +
+// riavvio, SALVANDO la richiesta: dopo il riavvio l'installazione
+// riparte da sola (TryResumePendingExtInstall). Niente piu' "dice
+// riavviare, poi nulla" e niente loop da Nuova scheda (3.4.6:
+// environment non ancora nato = pronto, vedi ExtensionsReadyForInstall).
+bool EnsureExtensionsReadyOrPrompt(const std::string& pendingId,
+                                   const std::string& pendingFolder,
+                                   bool pendingIsUpdate) {
   if (ExtensionsReadyForInstall()) return true;
+  LogLine("Estensioni: installazione bloccata, " + ExtDiagnosticsText());
   std::wstring text = !g_settings.extensions
       ? L"Le estensioni sono spente.\n\nAttivarle e riavviare "
-        L"FraBrowser ora? Dopo il riavvio apri una pagina web e ripeti "
-        L"l'installazione dal pannello Estensioni."
-      : L"Hai cambiato l'impostazione Estensioni: vale dal prossimo "
-        L"avvio.\n\nRiavviare FraBrowser ora? Dopo il riavvio apri "
-        L"una pagina web e ripeti l'installazione.";
+        L"FraBrowser ora? Dopo il riavvio l'installazione riparte "
+        L"da sola: dovrai solo confermare i permessi."
+      : L"Il motore WebView2 di questa sessione e' partito senza "
+        L"estensioni.\n\nRiavviare FraBrowser ora? Dopo il riavvio "
+        L"l'installazione riparte da sola: dovrai solo confermare "
+        L"i permessi.";
   g_extensionModalOpen = true;
   int answer = MessageBoxW(g_hwnd, TrW(text).c_str(),
                            TrW(L"Estensioni").c_str(),
@@ -7745,18 +7922,305 @@ bool EnsureExtensionsReadyOrPrompt() {
   g_extensionModalOpen = false;
   if (answer == IDYES) {
     g_settings.extensions = true;
+    if (!pendingId.empty() || !pendingFolder.empty()) {
+      PendingExtInstall pending;
+      pending.valid = true;
+      pending.id = pendingId;
+      pending.folder = pendingFolder;
+      pending.profile = g_activeWebProfile;
+      pending.isUpdate = pendingIsUpdate;
+      SavePendingExtInstall(pending);
+    }
     ApplySettingsChange(false);
-    SetExtMsg("Estensioni attivate: riavvio FraBrowser, poi ripeti "
-              "l'installazione dal pannello Estensioni.");
-    LogLine("Estensioni: attivate dall'utente, riavvio per applicare");
+    FlushSaveData();
+    SetExtMsg("Estensioni attivate: riavvio FraBrowser, "
+              "l'installazione riparte da sola.");
+    LogLine("Estensioni: attivate dall'utente, riavvio con resume");
     Relaunch();
   } else {
-    SetExtMsg("Installazione non avviata: le estensioni sono spente. "
-              "Attivale qui o in Impostazioni e riavvia FraBrowser.");
+    SetExtMsg("Installazione non avviata: " + ExtDiagnosticsText());
     ShowInfoToast("Estensione non installata", g_extensionMsg);
   }
   InvalidateOverlay();
   return false;
+}
+// Ripresa installazione pendente dopo il riavvio: chiamata all'avvio
+// e quando l'environment diventa pronto. Mai prompt di riavvio qui:
+// se il motore e' nato senza estensioni lo dice e si ferma.
+void TryResumePendingExtInstall() {
+  if (g_profileLocked || g_extensionBusy) return;
+  PendingExtInstall pending = LoadPendingExtInstall();
+  if (!pending.valid) return;
+  if (pending.profile != g_activeWebProfile) {
+    ClearPendingExtInstall();
+    SetExtMsg("Installazione in attesa annullata: era per un altro "
+              "profilo. Riapri il pannello Estensioni e riprova.");
+    ShowInfoToast("Estensione non installata", g_extensionMsg);
+    return;
+  }
+  if (!g_settings.extensions) {
+    ClearPendingExtInstall();
+    SetExtMsg("Installazione in attesa annullata: estensioni spente "
+              "in Impostazioni.");
+    ShowInfoToast("Estensione non installata", g_extensionMsg);
+    return;
+  }
+  if (!g_envRequested) {
+    LogLine("Estensioni: resume pendente, avvio environment");
+    EnsureEnvironment();
+    return;  // NativeEnvironmentReady richiama questa funzione
+  }
+  if (!g_envReady) return;  // in avvio: richiama a environment pronto
+  ClearPendingExtInstall();
+  g_extShowResults = false;
+  SetPanel(PanelKind::Extensions);
+  if (!g_envExtensionsEnabled) {
+    SetExtMsg("Motore partito senza estensioni anche dopo il riavvio: "
+              "chiudi FraBrowser, aspetta qualche secondo e riaprilo, "
+              "poi ripeti l'installazione. " +
+              ExtDiagnosticsText());
+    ShowInfoToast("Estensione non installata", g_extensionMsg);
+    LogLine("Estensioni: resume fallito, " + ExtDiagnosticsText());
+    InvalidateOverlay();
+    return;
+  }
+  LogLine("Estensioni: resume installazione pendente id=" + pending.id +
+          " folder=" + pending.folder);
+  SetExtMsg("Riprendo l'installazione dopo il riavvio…");
+  ShowInfoToast("Installazione estensione",
+                "Riprendo da dove avevi lasciato: conferma i permessi.");
+  if (!pending.id.empty())
+    StartWebStoreInstall(pending.id, pending.isUpdate);
+  else
+    AddExtensionFromFolder(W(pending.folder));
+  InvalidateOverlay();
+}
+// Pin/unpin icona toolbar (persistente per profilo).
+void ToggleExtPin(size_t index) {
+  if (index >= g_extensions.size()) return;
+  std::string id = ToLower(g_extensions[index].id);
+  if (!g_settings.extPinsSet) {
+    // Prima scelta manuale: parti da quelle mostrate in automatico.
+    g_settings.pinnedExtensions.clear();
+    for (size_t i : ToolbarExtIndices())
+      g_settings.pinnedExtensions.push_back(ToLower(g_extensions[i].id));
+    g_settings.extPinsSet = true;
+  }
+  auto& pins = g_settings.pinnedExtensions;
+  auto it = std::find(pins.begin(), pins.end(), id);
+  bool wasPinned = it != pins.end();
+  if (wasPinned) pins.erase(it);
+  else pins.push_back(id);
+  ApplySettingsChange(false);
+  FlushSaveData();
+  InvalidateMain();
+  InvalidateOverlay();
+  LogLine("Estensioni: pin toolbar " + id +
+          (wasPinned ? " rimosso" : " aggiunto"));
+}
+// Popup estensione (3.4.6): finestra dedicata con controller WebView2
+// dello stesso profilo su chrome-extension://<id>/<popup>. WebView2
+// non offre API popup/badge: se la navigazione fallisce lo diciamo e
+// apriamo pannello/opzioni, niente finto popup.
+struct ExtPopupState {
+  HWND hwnd = nullptr;
+  ComPtr<ICoreWebView2Controller> ctrl;
+  std::string id;
+  std::string name;
+};
+ExtPopupState g_extPopup;
+std::string g_pendingExtPopupId;
+void CloseExtPopup() {
+  if (g_extPopup.ctrl) g_extPopup.ctrl->Close();
+  g_extPopup.ctrl.Reset();
+  if (g_extPopup.hwnd) DestroyWindow(g_extPopup.hwnd);
+  g_extPopup.hwnd = nullptr;
+  g_extPopup.id.clear();
+}
+LRESULT CALLBACK ExtPopupProc(HWND hwnd, UINT msg, WPARAM wParam,
+                              LPARAM lParam) {
+  if (msg == WM_SIZE && g_extPopup.ctrl) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    g_extPopup.ctrl->put_Bounds(rc);
+    return 0;
+  }
+  if (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) {
+    // Chiudi come i popup Chrome, ma non durante la creazione.
+    if (g_extPopup.hwnd == hwnd && g_extPopup.ctrl) CloseExtPopup();
+    return 0;
+  }
+  if (msg == WM_CLOSE) {
+    CloseExtPopup();
+    return 0;
+  }
+  if (msg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+    CloseExtPopup();
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+void OpenExtPopup(const ExtensionItem& item, RECT anchorClient) {
+  if (g_extPopup.hwnd && g_extPopup.id == item.id) {
+    CloseExtPopup();
+    return;
+  }
+  CloseExtPopup();
+  if (!g_envReady || !g_env) {
+    g_pendingExtPopupId = item.id;
+    EnsureEnvironment();
+    ShowInfoToast("Popup estensione", "Avvio il motore, un attimo…");
+    return;
+  }
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = ExtPopupProc;
+    wc.hInstance = g_instance;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.lpszClassName = L"FraBrowserExtPopup";
+    RegisterClassW(&wc);
+    registered = true;
+  }
+  POINT origin{anchorClient.right, anchorClient.bottom};
+  ClientToScreen(g_hwnd, &origin);
+  int w = S(380), h = S(520);
+  int x = std::max(0, (int)origin.x - w);
+  int y = origin.y + S(6);
+  RECT work{};
+  SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+  if (y + h > work.bottom) y = std::max((int)work.top, (int)work.bottom - h);
+  std::wstring title = W(item.name.empty() ? item.id : item.name);
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"FraBrowserExtPopup",
+      title.c_str(), WS_POPUP | WS_BORDER, x, y, w, h, g_hwnd, nullptr,
+      g_instance, nullptr);
+  if (!hwnd) {
+    ShowInfoToast("Popup estensione", "Impossibile aprire il popup.");
+    return;
+  }
+  g_extPopup.hwnd = hwnd;
+  g_extPopup.id = item.id;
+  g_extPopup.name = item.name;
+  ShowWindow(hwnd, SW_SHOW);
+  SetForegroundWindow(hwnd);
+  std::string url = "chrome-extension://" + item.id + "/" + item.popupPath;
+  std::string name = item.name;
+  auto* hnd = MakeHandler<CtrlCompletedHandler>(
+      [hwnd, url, name](HRESULT hr,
+                        ICoreWebView2Controller* ctrl) -> HRESULT {
+        if (FAILED(hr) || !ctrl || g_extPopup.hwnd != hwnd) {
+          if (ctrl) ctrl->Close();
+          LogLine("Estensioni: popup controller fallito hr=" +
+                  WideToUtf8(HrHex(hr)));
+          if (g_extPopup.hwnd == hwnd) {
+            CloseExtPopup();
+            SetExtMsg("Popup non disponibile in WebView2 per " + name +
+                      ": usa il pannello Estensioni.");
+            ShowInfoToast("Popup estensione", g_extensionMsg);
+            g_extShowResults = false;
+            SetPanel(PanelKind::Extensions);
+          }
+          return S_OK;
+        }
+        g_extPopup.ctrl = ComPtr<ICoreWebView2Controller>(ctrl);
+        ctrl->AddRef();
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        ctrl->put_Bounds(rc);
+        ctrl->put_IsVisible(TRUE);
+        ComPtr<ICoreWebView2> web;
+        ctrl->get_CoreWebView2(web.Out());
+        if (web) {
+          auto* nav = MakeHandler<NavCompletedHandler>(
+              [name](ICoreWebView2*,
+                     ICoreWebView2NavigationCompletedEventArgs* args)
+                  -> HRESULT {
+                BOOL ok = FALSE;
+                if (args) args->get_IsSuccess(&ok);
+                LogLine(std::string("Estensioni: popup navigazione ") +
+                        (ok ? "ok" : "FALLITA") + " " + name);
+                if (!ok) {
+                  SetExtMsg("Popup di " + name +
+                            " non caricabile in WebView2 (limite del "
+                            "motore): l'estensione resta attiva, usa "
+                            "opzioni/pannello se disponibili.");
+                  ShowInfoToast("Popup estensione", g_extensionMsg);
+                }
+                return S_OK;
+              });
+          EventRegistrationToken token{};
+          web->add_NavigationCompleted(nav, &token);
+          ReleaseHandler(nav);
+          HRESULT navHr = web->Navigate(W(url).c_str());
+          LogLine("Estensioni: popup " + url + " hr=" +
+                  WideToUtf8(HrHex(navHr)));
+          ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+        return S_OK;
+      });
+  bool usedOptions = false;
+  if (!g_activeWebProfile.empty()) {
+    ComPtr<ICoreWebView2Environment10> env10 =
+        QueryTo<ICoreWebView2Environment10>(
+            g_env.Get(), IID_ICoreWebView2Environment10);
+    ComPtr<ICoreWebView2ControllerOptions> opts;
+    if (env10 &&
+        SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(opts.Out())) &&
+        opts) {
+      opts->put_ProfileName(W(g_activeWebProfile).c_str());
+      opts->put_IsInPrivateModeEnabled(FALSE);
+      usedOptions = SUCCEEDED(env10->CreateCoreWebView2ControllerWithOptions(
+          hwnd, opts.Get(), hnd));
+    }
+  }
+  if (!usedOptions) g_env->CreateCoreWebView2Controller(hwnd, hnd);
+  ReleaseHandler(hnd);
+}
+// Click icona toolbar / riga pannello: popup, opzioni o pannello.
+void OpenExtensionAction(size_t index) {
+  if (index >= g_extensions.size()) return;
+  ExtensionItem item = g_extensions[index];
+  std::string name = item.name.empty() ? item.id : item.name;
+  if (!item.inProfile) {
+    g_extShowResults = false;
+    SetPanel(PanelKind::Extensions);
+    RefreshExtensions();
+    SetExtMsg(name +
+              " risulta installata ma non nel profilo attivo: " +
+              ExtDiagnosticsText());
+    ShowInfoToast("Estensione non attiva", g_extensionMsg);
+    InvalidateOverlay();
+    return;
+  }
+  if (!item.enabled) {
+    ShowInfoToast(name, "Estensione disattivata: attivala dal pannello.");
+    g_extShowResults = false;
+    SetPanel(PanelKind::Extensions);
+    return;
+  }
+  if (!item.popupPath.empty()) {
+    ToolbarGeom tg = GetToolbarGeom();
+    RECT anchor{ClientRect(g_hwnd).right - S(48), S(84),
+                ClientRect(g_hwnd).right - S(16), S(90)};
+    for (size_t k = 0; k < tg.extIndices.size(); ++k)
+      if (tg.extIndices[k] == index) anchor = tg.extIcons[k];
+    ClosePanels();
+    OpenExtPopup(item, anchor);
+    return;
+  }
+  if (!item.optionsPath.empty()) {
+    ClosePanels();
+    CreateUiTab("chrome-extension://" + item.id + "/" + item.optionsPath,
+                false, true);
+    return;
+  }
+  ShowInfoToast(name,
+                "Nessun popup/opzioni dichiarati: resta attiva in "
+                "background. Badge non esposti da WebView2.");
+  g_extShowResults = false;
+  SetPanel(PanelKind::Extensions);
 }
 void InstallFromStoreInput(const std::string& input) {
   std::string id = fbext::ExtractExtensionId(input);
@@ -7768,7 +8232,7 @@ void InstallFromStoreInput(const std::string& input) {
     InvalidateOverlay();
     return;
   }
-  if (!EnsureExtensionsReadyOrPrompt()) return;
+  if (!EnsureExtensionsReadyOrPrompt(id, "", false)) return;
   StartWebStoreInstall(id, false);
 }
 void RemoveAccountFromModal() {
@@ -8425,7 +8889,16 @@ void HandleHit(const Hit& hit, bool overlay) {
       InvalidateOverlay();
     } else if (hit.data >= 0 &&
         hit.data < (int64_t)g_extSearchResults.size() &&
-        EnsureExtensionsReadyOrPrompt()) {
+        EnsureExtensionsReadyOrPrompt(
+            g_extSearchResults[(size_t)hit.data].id, "",
+            [&] {
+              for (const auto& item : g_extensions)
+                if (ToLower(item.id) ==
+                        g_extSearchResults[(size_t)hit.data].id &&
+                    item.source == "webstore")
+                  return true;
+              return false;
+            }())) {
       const std::string& rid = g_extSearchResults[(size_t)hit.data].id;
       bool installed = false;
       for (const auto& item : g_extensions)
@@ -8442,7 +8915,7 @@ void HandleHit(const Hit& hit, bool overlay) {
       CreateUiTab(url, false, true);
     }
   } else if (id == "extension-add") {
-    if (EnsureExtensionsReadyOrPrompt()) PickExtensionFolder();
+    PickExtensionFolder();  // prompt+pending dopo la scelta cartella
   } else if (id == "extension-install-store") {
     if (g_extensionBusy) {
       SetExtMsg("Installazione già in corso: attendi che finisca.");
@@ -8469,8 +8942,42 @@ void HandleHit(const Hit& hit, bool overlay) {
     } else if (hit.data >= 0 &&
         hit.data < (int64_t)g_extensions.size() &&
         g_extensions[(size_t)hit.data].source == "webstore" &&
-        EnsureExtensionsReadyOrPrompt())
+        EnsureExtensionsReadyOrPrompt(
+            g_extensions[(size_t)hit.data].id, "", true))
       StartWebStoreInstall(g_extensions[(size_t)hit.data].id, true);
+  } else if (id == "ext-icon" || id == "extension-action") {
+    if (hit.data >= 0) OpenExtensionAction((size_t)hit.data);
+  } else if (id == "ext-puzzle") {
+    g_extShowResults = false;
+    g_panelScroll = 0;
+    SetPanel(PanelKind::Extensions);
+    RefreshExtensions();
+  } else if (id == "extension-pin") {
+    if (hit.data >= 0) ToggleExtPin((size_t)hit.data);
+  } else if (id == "extension-diag-log") {
+    OpenExtLogFile();
+  } else if (id == "extension-diag-copy") {
+    std::wstring text = W(ExtDiagnosticsText());
+    bool copied = false;
+    if (OpenClipboard(g_hwnd)) {
+      EmptyClipboard();
+      size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+      HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+      if (mem) {
+        void* dst = GlobalLock(mem);
+        if (dst) {
+          memcpy(dst, text.c_str(), bytes);
+          GlobalUnlock(mem);
+          copied = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+          if (!copied) GlobalFree(mem);
+        }
+      }
+      CloseClipboard();
+    }
+    SetExtMsg(copied ? "Diagnostica copiata negli appunti."
+                     : "Copia diagnostica fallita: usa Apri log.");
+    ShowInfoToast("Diagnostica estensioni", g_extensionMsg);
+    InvalidateOverlay();
   } else if (id == "set-bookmarksbar") {
     g_settings.bookmarksBar = !g_settings.bookmarksBar;
     ApplySettingsChange(false);
@@ -8595,7 +9102,8 @@ void UpdateHover(POINT p, bool overlay) {
     InflateRect(&newR, S(6), S(6));
     if (overlay) InvalidateOverlayRect(newR);
     else InvalidateMainRect(newR);
-    if (hit && hit->tip && *hit->tip) ScheduleTooltip(hit, hit->r);
+    if (hit && ((hit->tip && *hit->tip) || !hit->tipOwned.empty()))
+      ScheduleTooltip(hit, hit->r);
     else HideTooltip();
   }
 }
@@ -9260,6 +9768,7 @@ void NativeDispatch(const Json& msg) {
     for (const auto& r : g_extSearchResults)
       if (!r.iconUrl.empty()) RequestFavicon(r.iconUrl);
     LayoutControls();
+    InvalidateMain();
     if (g_panelShown == PanelKind::Extensions) InvalidateOverlay();
   } else if (type == "find-count") {
     int count = (int)msg.GetNum("count", -1);
@@ -9372,6 +9881,17 @@ void NativeShortcut(const char* action) {
 void NativeEnvironmentReady() {
   using namespace nativeui;
   LayoutTabs();
+  RefreshExtensions();
+  TryResumePendingExtInstall();
+  if (!g_pendingExtPopupId.empty()) {
+    std::string want = g_pendingExtPopupId;
+    g_pendingExtPopupId.clear();
+    for (size_t i = 0; i < g_extensions.size(); ++i)
+      if (ToLower(g_extensions[i].id) == ToLower(want)) {
+        OpenExtensionAction(i);
+        break;
+      }
+  }
   InvalidateAll();
 }
 void NativeStartBrowser() {
@@ -9403,9 +9923,11 @@ void NativeStartBrowser() {
   }
   SetTimer(g_hwnd, TIMER_DISCARD, 30000, nullptr);
   SetTimer(g_hwnd, TIMER_CLOCK, 20000, nullptr);
+  LoadToolbarExtMetadata();  // icone toolbar senza avviare WebView2
   SyncToolbar();
   LayoutControls();
   NativeLayoutOverlay();
+  TryResumePendingExtInstall();
   PerfMark("browser avviato (UI nativa)");
 }
 void NativeSaveDataNow() { nativeui::FlushSaveData(); }
@@ -9417,6 +9939,10 @@ void NativeBeforeDestroy() {
   for (auto& kv : g_faviconCache)
     if (kv.second) DeleteObject(kv.second);
   g_faviconCache.clear();
+  for (auto& kv : g_extIconCache)
+    if (kv.second) DeleteObject(kv.second);
+  g_extIconCache.clear();
+  CloseExtPopup();
   ClearFonts();
   ClearGdiCaches();
   FreeBackBuffers();
