@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.2 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.3 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.2 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.3 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,18 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.3: browser predefinito.
+- FraBrowser si registra in Windows (solo utente, niente admin) per
+  http, https e file .html/.htm: Setup e ogni avvio aggiornano la
+  registrazione col percorso exe corrente.
+- Impostazioni > Informazioni e aggiornamenti > Browser
+  predefinito: stato rilevato (predefinito / parziale / no) e
+  pulsante Imposta predefinito che apre la pagina Windows di
+  FraBrowser. Windows chiede la conferma finale li': nessun'app puo'
+  impostarsi da sola senza il tuo ok.
+- Link cliccati in altre app e file HTML aperti da Esplora file si
+  aprono in una nuova scheda, anche se FraBrowser e' gia' aperto.
+- Disinstallazione: registrazione rimossa pulita.
 Novita 3.5.2: schede con respiro, Impostazioni senza sovrapposizioni,
 font geometrico incorporato.
 - Schede piu alte/larghe: strip 44px con 8px sopra la scheda

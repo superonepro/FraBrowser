@@ -1,4 +1,4 @@
-// FraBrowser Setup 3.5.2 - wizard moderno Win32, installazione per-utente.
+// FraBrowser Setup 3.5.3 - wizard moderno Win32, installazione per-utente.
 // Niente admin e niente scelta percorso: cartella automatica
 // %LOCALAPPDATA%\Programs\FraBrowser.
 // Dati/cookie in %LOCALAPPDATA%\FraBrowser non vengono toccati in
@@ -20,10 +20,11 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include <thread>
 #include <vector>
 #include "shortcut_logic.h"
+#include "default_browser.h"
 #include "setup_payload.h"  // generato da build.py: exe + LEGGIMI incorporati
 
 namespace {
-const wchar_t* kVersion = L"3.5.2";
+const wchar_t* kVersion = L"3.5.3";
 bool g_italian = true;
 const wchar_t* T(const wchar_t* it, const wchar_t* en) {
   return g_italian ? it : en;
@@ -389,6 +390,12 @@ bool DoInstall(std::wstring& error) {
   WriteShortcutPrefs(g_optStart, g_optDesktop);
   SyncShortcut(FOLDERID_Programs, g_optStart, exe);
   SyncShortcut(FOLDERID_Desktop, g_optDesktop, exe);
+  // Candidatura browser predefinito (http/https/.html/.htm): la scelta
+  // finale resta all'utente in Impostazioni Windows, da FraBrowser >
+  // Impostazioni > Browser predefinito > Imposta predefinito.
+  step(78, L"Registrazione browser predefinito…",
+       L"Registering as default-browser candidate…");
+  fbdefault::RegisterDefaultBrowser(exe);
   step(85, L"Registrazione disinstallazione…",
        L"Registering uninstaller…");
   const wchar_t* uninst =
@@ -431,6 +438,7 @@ bool DoUninstall(std::wstring& error) {
     dir = selfPath.substr(0, slash);
   SyncShortcut(FOLDERID_Programs, false, L"");
   SyncShortcut(FOLDERID_Desktop, false, L"");
+  fbdefault::UnregisterDefaultBrowser();
   RegDeleteKeyW(HKEY_CURRENT_USER,
                 L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
                 L"FraBrowser");

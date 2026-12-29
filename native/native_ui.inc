@@ -658,7 +658,9 @@ std::string NormalizeInput(const std::string& rawIn) {
   if (v.empty()) return "";
   if (v == "frabrowser://settings") return v;
   std::string low = ToLower(v);
-  if (StartsWith(low, "http://") || StartsWith(low, "https://")) return v;
+  if (StartsWith(low, "http://") || StartsWith(low, "https://") ||
+      StartsWith(low, "file://") || StartsWith(low, "about:"))
+    return v;
   if (v.find(' ') == std::string::npos) {
     // localhost / IP / dominio.tld[/percorso]
     std::string host = v.substr(0, v.find_first_of("/?#"));
@@ -3798,6 +3800,20 @@ struct SetItem {
   bool cardStart = false;
   bool cardEnd = false;
 };
+// Stato browser predefinito (3.5.3): letto da UserChoice Windows con
+// cache breve, cosi' tornando da Impostazioni Windows si aggiorna da
+// solo senza letture registro a ogni paint/scroll.
+fblogic::DefaultBrowserStatus DefaultBrowserStatusCached(bool force = false) {
+  static fblogic::DefaultBrowserStatus cached =
+      fblogic::DefaultBrowserStatus::NotDefault;
+  static int64_t lastCheck = -100000;
+  int64_t now = TickMs();
+  if (force || now - lastCheck >= 1000) {
+    lastCheck = now;
+    cached = fbdefault::QueryDefaultStatus();
+  }
+  return cached;
+}
 std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   std::vector<SetItem> items;
   int y = S(20);
@@ -3884,6 +3900,7 @@ std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
       g_updateUi.state == "installing")
     add("updateprogress", 20);
   add("autoupdate", 88);
+  add("defaultbrowser", 88);
   add("startshortcut", 80);
   add("desktopshortcut", 80, false, true);
   y += S(48);
@@ -5667,6 +5684,24 @@ void PaintSettings(HDC dc, RECT content) {
       PaintSwitchRow(dc, r, L"Controllo automatico",
                      L"Controlla all'avvio se c'è una nuova versione su GitHub. Non installa mai senza la tua conferma",
                      g_settings.autoUpdateCheck, "set-autoupdate");
+    } else if (id == "defaultbrowser") {
+      sep(r);
+      auto status = DefaultBrowserStatusCached();
+      bool isDefault = status == fblogic::DefaultBrowserStatus::Default;
+      bool partial = status == fblogic::DefaultBrowserStatus::Partial;
+      rowText(r, L"Browser predefinito",
+              isDefault
+                  ? L"FraBrowser \u00e8 il browser predefinito di Windows"
+                  : partial
+                        ? L"FraBrowser \u00e8 predefinito solo per alcuni link/file: completa la scelta in Windows"
+                        : L"Apri link e file HTML con FraBrowser: Windows chiede la conferma finale",
+              270);
+      PaintButton(dc,
+                  RECT{r.right - S(20) - S(230), r.top + S(20),
+                       r.right - S(20), r.bottom - S(20)},
+                  isDefault ? L"Gestisci in Windows"
+                            : L"Imposta predefinito",
+                  "set-default-browser", !isDefault);
     } else if (id == "startshortcut") {
       sep(r);
       PaintSwitchRow(dc, r, L"Collegamento nel menu Start",
@@ -8758,6 +8793,20 @@ void HandleHit(const Hit& hit, bool overlay) {
   } else if (id == "set-autoupdate") {
     g_settings.autoUpdateCheck = !g_settings.autoUpdateCheck;
     ApplySettingsChange(false);
+  } else if (id == "set-default-browser") {
+    // Registra/aggiorna la candidatura poi apri la pagina Windows:
+    // Windows non lascia impostare il predefinito senza conferma.
+    SyncDefaultBrowserRegistration();
+    bool opened = fbdefault::OpenDefaultAppsSettings();
+    DefaultBrowserStatusCached(true);
+    ShowInfoToast(
+        "Browser predefinito",
+        opened ? "In Impostazioni Windows scegli FraBrowser e premi "
+                 "Imposta predefinito. Poi torna qui: lo stato si "
+                 "aggiorna da solo."
+               : "Apri Impostazioni Windows > App > App predefinite, "
+                 "cerca FraBrowser e premi Imposta predefinito.");
+    InvalidateOverlay();
   } else if (id == "set-startshortcut") {
     SetShortcutEnabled(false, !ShortcutEnabled(false));
     InvalidateOverlay();
@@ -10002,6 +10051,18 @@ void NativeEnvironmentReady() {
   }
   InvalidateAll();
 }
+void NativeOpenExternalUrl(const std::string& url) {
+  using namespace nativeui;
+  std::string target = NormalizeInput(url);
+  if (target.empty()) return;
+  if (g_profileLocked) {
+    // Profilo bloccato: niente navigazione finche' non sblocchi.
+    g_externalUrl = target;
+    return;
+  }
+  ClosePanels();
+  CreateUiTab(target, false, true);
+}
 void NativeStartBrowser() {
   using namespace nativeui;
   g_started = true;
@@ -10028,6 +10089,13 @@ void NativeStartBrowser() {
     CreateUiTab(NormalizeInput(g_settings.homepage), false, true);
   } else {
     CreateUiTab("", false, true);
+  }
+  // Link/file passato da Windows (browser predefinito): scheda sua,
+  // attiva, sopra sessione/homepage/Nuova scheda.
+  if (!g_externalUrl.empty()) {
+    std::string external = g_externalUrl;
+    g_externalUrl.clear();
+    CreateUiTab(NormalizeInput(external), false, true);
   }
   SetTimer(g_hwnd, TIMER_DISCARD, 30000, nullptr);
   SetTimer(g_hwnd, TIMER_CLOCK, 20000, nullptr);

@@ -1,4 +1,4 @@
-// FraBrowser 3.5.2 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.3 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -45,8 +45,9 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "embedded.h"
 #include "update_zip.h"
 #include "shortcut_logic.h"
+#include "default_browser.h"
 
-const char* const kAppVersion = "3.5.2";
+const char* const kAppVersion = "3.5.3";
 
 namespace {
 
@@ -774,6 +775,8 @@ int NativeFrameInsetPx();
 void NativeLoadData();
 void NativeCreateControls();
 void NativeStartBrowser();
+void NativeOpenExternalUrl(const std::string& url);
+std::string g_externalUrl;  // link/file passato da Windows (predefinito)
 void NativeBeforeDestroy();
 void NativeOnTimer(UINT_PTR id);
 void NativeThemeChanged();
@@ -916,6 +919,42 @@ void SetShortcutEnabled(bool desktop, bool enabled) {
   WriteFileAtomic(g_baseDir + L"\\shortcuts.ini",
                   fblogic::ShortcutPrefsText(startMenu, desk));
   SyncShortcuts();
+}
+// Candidatura browser predefinito (3.5.3): registrata a ogni avvio
+// come i collegamenti, cosi' percorso exe segue update/spostamenti
+// portable. Registrarsi NON cambia il predefinito: la scelta resta
+// all'utente in Impostazioni Windows (UserChoice protetto).
+void SyncDefaultBrowserRegistration() {
+  wchar_t exeBuf[32768] = {};
+  DWORD n = GetModuleFileNameW(nullptr, exeBuf, 32768);
+  if (!n || n >= 32768) return;
+  bool ok = fbdefault::RegisterDefaultBrowser(exeBuf);
+  LogLine(std::string("Browser predefinito: registrazione ") +
+          (ok ? "ok" : "FALLITA"));
+}
+// Primo argomento esterno (URL http/https o file .html/.htm) passato
+// da Windows quando FraBrowser e' il predefinito / "Apri con".
+std::string ExternalUrlFromCommandLine() {
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv) return "";
+  std::string found;
+  for (int i = 1; i < argc && found.empty(); ++i) {
+    std::string arg = WideToUtf8(argv[i]);
+    found = fblogic::ExternalArgToUrl(arg);
+    if (found.empty() && !arg.empty() && arg[0] != '-') {
+      // Percorso relativo a un file HTML esistente.
+      std::string low = ToLower(arg);
+      if ((EndsWith(low, ".html") || EndsWith(low, ".htm")) &&
+          FileExists(argv[i])) {
+        wchar_t full[32768] = {};
+        if (GetFullPathNameW(argv[i], 32768, full, nullptr))
+          found = fblogic::ExternalArgToUrl(WideToUtf8(full));
+      }
+    }
+  }
+  LocalFree(argv);
+  return found;
 }
 
 // ------------------------------------------------- profilo stabile (3.0.7)
@@ -2602,7 +2641,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.2", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.3", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3046,7 +3085,7 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.2 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.3 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4460,7 +4499,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.2 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.3 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5637,7 +5676,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.2 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.3 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -5770,6 +5809,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   LRESULT nativeResult = NativeWndProc(hwnd, msg, wParam, lParam, handled);
   if (handled) return nativeResult;
   switch (msg) {
+    case WM_COPYDATA: {
+      // Seconda istanza (link cliccato fuori): apri in nuova scheda.
+      COPYDATASTRUCT* cds = (COPYDATASTRUCT*)lParam;
+      if (cds && cds->dwData == 0xFB350001 && cds->lpData &&
+          cds->cbData > 0 && cds->cbData < 16384) {
+        std::string url((const char*)cds->lpData, cds->cbData);
+        ShowWindow(hwnd, SW_RESTORE);
+        SetForegroundWindow(hwnd);
+        NativeOpenExternalUrl(url);
+        return TRUE;
+      }
+      return FALSE;
+    }
+    case WM_SETTINGCHANGE:
+      // Scelta predefinito cambiata in Impostazioni Windows: lo stato
+      // in Impostazioni FraBrowser si aggiorna al prossimo paint.
+      nativeui::InvalidateAll();
+      return 0;
     case WM_SIZE:
       LayoutTabs();
       return 0;
@@ -6032,7 +6089,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.2",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.3",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6334,6 +6391,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   }
   DWORD relaunchPid = 0;
   bool isRelaunch = false;
+  g_externalUrl = ExternalUrlFromCommandLine();
   if (cmdLine) {
     const char* marker = strstr(cmdLine, "--fb-relaunch");
     if (marker) {
@@ -6402,6 +6460,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
         HWND existing = FindWindowW(L"FraBrowserWindow", nullptr);
         if (!existing) existing = FindWindowW(L"FraBrowserBootstrap", nullptr);
         if (existing) {
+          if (!g_externalUrl.empty()) {
+            COPYDATASTRUCT cds{};
+            cds.dwData = 0xFB350001;
+            cds.cbData = (DWORD)g_externalUrl.size();
+            cds.lpData = (PVOID)g_externalUrl.data();
+            SendMessageW(existing, WM_COPYDATA, 0, (LPARAM)&cds);
+          }
           ShowWindow(existing, SW_RESTORE);
           SetForegroundWindow(existing);
         }
@@ -6442,6 +6507,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   }
   NativeLoadData();
   SyncShortcuts();
+  SyncDefaultBrowserRegistration();
+  if (!g_externalUrl.empty())
+    LogLine("URL esterno da aprire: " + g_externalUrl);
   PerfMark("dati caricati");
   g_blockedDomains = BuiltinStore();
   g_listInfo.count = (int64_t)g_blockedDomains.size();
@@ -6482,8 +6550,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.2.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.2.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.3.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.3.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
