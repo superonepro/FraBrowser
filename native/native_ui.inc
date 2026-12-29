@@ -1,4 +1,4 @@
-// FraBrowser 3.4.7 - UI interamente nativa Win32/GDI+ anti-alias.
+// FraBrowser 3.4.8 - UI interamente nativa Win32/GDI+ anti-alias.
 // Toolbar, schede (titlebar integrata stile Chrome), menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
 // principale: nessun controller WebView2 per l'interfaccia. WebView2
@@ -3267,7 +3267,7 @@ bool DownloadFaviconBytes(const std::string& url, std::string& out) {
                              : INTERNET_DEFAULT_HTTP_PORT;
   size_t colon = host.rfind(':');
   if (colon != std::string::npos) port = (INTERNET_PORT)atoi(host.c_str() + colon + 1);
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.7",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.8",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -3838,7 +3838,9 @@ std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   if (g_updateUi.state == "downloading" ||
       g_updateUi.state == "installing")
     add("updateprogress", 22);
-  add("autoupdate", 76, false, true);
+  add("autoupdate", 76);
+  add("startshortcut", 76);
+  add("desktopshortcut", 76, false, true);
   y += S(60);
   totalH = y;
   // Precalcola l'intervallo di ogni card: il paint puo' partire dalla
@@ -5587,6 +5589,16 @@ void PaintSettings(HDC dc, RECT content) {
       PaintSwitchRow(dc, r, L"Controllo automatico",
                      L"Controlla all'avvio se c'è una nuova versione su GitHub. Non installa mai senza la tua conferma",
                      g_settings.autoUpdateCheck, "set-autoupdate");
+    } else if (id == "startshortcut") {
+      sep(r);
+      PaintSwitchRow(dc, r, L"Collegamento nel menu Start",
+                     L"Crea o aggiorna FraBrowser nel menu Start, senza .exe nel nome",
+                     ShortcutEnabled(false), "set-startshortcut");
+    } else if (id == "desktopshortcut") {
+      sep(r);
+      PaintSwitchRow(dc, r, L"Collegamento sul Desktop",
+                     L"Crea o aggiorna FraBrowser sul Desktop, senza .exe nel nome",
+                     ShortcutEnabled(true), "set-desktopshortcut");
     }
   }
   RECT scrollbarArea{content.right - S(16), content.top, content.right,
@@ -8655,6 +8667,12 @@ void HandleHit(const Hit& hit, bool overlay) {
   } else if (id == "set-autoupdate") {
     g_settings.autoUpdateCheck = !g_settings.autoUpdateCheck;
     ApplySettingsChange(false);
+  } else if (id == "set-startshortcut") {
+    SetShortcutEnabled(false, !ShortcutEnabled(false));
+    InvalidateOverlay();
+  } else if (id == "set-desktopshortcut") {
+    SetShortcutEnabled(true, !ShortcutEnabled(true));
+    InvalidateOverlay();
   } else if (id == "update-lists") {
     if (!g_listBusy) {
       g_listBusy = true;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.4.7 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.4.8 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -42,7 +42,7 @@ def main():
            os.path.join(NATIVE, 'main.cpp'),
            os.path.join(NATIVE, 'frabrowser.rc'),
            '-o', exe,
-           '-lole32', '-lshell32', '-luser32', '-ladvapi32', '-lwinhttp', '-lgdi32', '-lcomctl32', '-lcomdlg32', '-lgdiplus', '-ldwmapi', '-lshlwapi', '-lmsimg32', '-luxtheme', '-lbcrypt',
+           '-lole32', '-luuid', '-lshell32', '-luser32', '-ladvapi32', '-lwinhttp', '-lgdi32', '-lcomctl32', '-lcomdlg32', '-lgdiplus', '-ldwmapi', '-lshlwapi', '-lmsimg32', '-luxtheme', '-lbcrypt',
            '-mwindows', '-static-libgcc', '-static-libstdc++', '-s']
     print(' '.join(cmd))
     r = subprocess.run(cmd, cwd=NATIVE, capture_output=True, text=True)
@@ -53,7 +53,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.4.7 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.4.8 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -62,6 +62,15 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.4.8: Setup wizard + collegamenti senza .exe.
+- Nuovo FraBrowser-Setup.exe: wizard moderno, percorso a scelta
+  (default per-utente, niente admin), collegamenti Start/Desktop,
+  avvio al termine e disinstallazione da Impostazioni di Windows.
+  Aggiornamento senza perdere dati/cookie/impostazioni.
+- Collegamento chiamato FraBrowser (mai FraBrowser.exe) in Start e
+  sul Desktop, aggiornato a ogni avvio senza doppioni; disattivabile
+  in Impostazioni > Informazioni e aggiornamenti.
+- La versione portable in zip resta disponibile.
 Novita 3.4.7: niente falso installer WebView2 alla ricerca.
 - Se il runtime WebView2 e' gia' presente, FraBrowser non avvia piu'
   l'installer Microsoft e non nasconde la finestra quando la prima
@@ -218,6 +227,37 @@ Cookie/login, updater, RAM e velocita UI come 3.0.7.
         z.write(exe, 'FraBrowser/FraBrowser.exe')
         z.write(os.path.join(DIST, 'LEGGIMI.txt'), 'FraBrowser/LEGGIMI.txt')
     print('zip bytes:', os.path.getsize(OUT_ZIP))
+
+    # Setup wizard con payload incorporato (exe + LEGGIMI appena creati).
+    payload_parts = ['#pragma once', '#include <cstddef>']
+    for name, path in [
+        ('kFraBrowserExe', exe),
+        ('kLeggimiTxt', os.path.join(DIST, 'LEGGIMI.txt')),
+    ]:
+        code, size = embed(name, path)
+        payload_parts.append(code)
+        print('setup payload', name, size)
+    with open(os.path.join(NATIVE, 'setup_payload.h'), 'w') as f:
+        f.write('\n'.join(payload_parts) + '\n')
+    setup_exe = os.path.expanduser('~/workspace/your_files/FraBrowser-Setup.exe')
+    os.makedirs(os.path.dirname(setup_exe), exist_ok=True)
+    cmd = [ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-O2', '-std=c++17',
+           '-I', NATIVE,
+           os.path.join(NATIVE, 'setup.cpp'),
+           os.path.join(NATIVE, 'setup.rc'),
+           '-o', setup_exe,
+           '-lole32', '-luuid', '-lshell32', '-luser32', '-ladvapi32',
+           '-lgdi32', '-lcomctl32',
+           '-mwindows', '-static-libgcc', '-static-libstdc++', '-s']
+    print(' '.join(cmd))
+    r = subprocess.run(cmd, cwd=NATIVE, capture_output=True, text=True)
+    sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    if r.returncode != 0:
+        print('SETUP BUILD FAILED', r.returncode)
+        return 1
+    shutil.copyfile(setup_exe, os.path.join(ROOT, 'dist-native', 'FraBrowser-Setup.exe'))
+    print('setup bytes:', os.path.getsize(setup_exe))
     with zipfile.ZipFile(OUT_ZIP) as z:
         bad = z.testzip()
         print('zip test:', 'OK' if bad is None else bad)

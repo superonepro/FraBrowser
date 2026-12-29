@@ -1,4 +1,4 @@
-// FraBrowser 3.4.7 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.4.8 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -44,8 +44,9 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 // bootstrapper runtime): kLoaderDll/kShieldsJs/kBootstrapperExe.
 #include "embedded.h"
 #include "update_zip.h"
+#include "shortcut_logic.h"
 
-const char* const kAppVersion = "3.4.7";
+const char* const kAppVersion = "3.4.8";
 
 namespace {
 
@@ -831,6 +832,91 @@ void LogLine(const std::string& msg) {
   CloseHandle(h);
 }
 void LogLineW(const std::wstring& msg) { LogLine(WideToUtf8(msg)); }
+
+// ------------------------------------------------- collegamenti Windows
+// Nome fisso "FraBrowser.lnk": la ricerca Start mostra FraBrowser, mai
+// FraBrowser.exe. Ogni avvio aggiorna lo stesso file (niente doppioni),
+// cosi' percorso/icona seguono update e spostamenti dell'exe portable.
+// Preferenza globale in %LOCALAPPDATA%\FraBrowser\shortcuts.ini, fuori
+// dai profili: cambiare profilo non crea/cancella collegamenti.
+bool ShortcutEnabled(bool desktop) {
+  std::string text;
+  bool startMenu = true, desk = true;
+  if (ReadFileBytes(g_baseDir + L"\\shortcuts.ini", text))
+    fblogic::ParseShortcutPrefs(text, startMenu, desk);
+  return desktop ? desk : startMenu;
+}
+bool CreateOrUpdateShortcut(const std::wstring& linkPath,
+                            const std::wstring& exePath) {
+  size_t slash = linkPath.find_last_of(L"\\/");
+  if (slash != std::wstring::npos) EnsureDir(linkPath.substr(0, slash));
+  IShellLinkW* link = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, (void**)&link);
+  if (FAILED(hr) || !link) return false;
+  std::wstring workDir = exePath;
+  size_t exeSlash = workDir.find_last_of(L"\\/");
+  if (exeSlash != std::wstring::npos) workDir = workDir.substr(0, exeSlash);
+  link->SetPath(exePath.c_str());
+  link->SetWorkingDirectory(workDir.c_str());
+  link->SetIconLocation(exePath.c_str(), 0);
+  link->SetDescription(L"FraBrowser");
+  IPersistFile* file = nullptr;
+  hr = link->QueryInterface(IID_IPersistFile, (void**)&file);
+  if (SUCCEEDED(hr) && file) {
+    hr = file->Save(linkPath.c_str(), TRUE);
+    file->Release();
+  }
+  link->Release();
+  return SUCCEEDED(hr);
+}
+bool RemoveOurShortcut(const std::wstring& linkPath) {
+  if (!FileExists(linkPath)) return true;
+  IShellLinkW* link = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_IShellLinkW, (void**)&link);
+  if (FAILED(hr) || !link) return false;
+  IPersistFile* file = nullptr;
+  hr = link->QueryInterface(IID_IPersistFile, (void**)&file);
+  bool ours = false;
+  if (SUCCEEDED(hr) && file && SUCCEEDED(file->Load(linkPath.c_str(), STGM_READ))) {
+    wchar_t target[32768] = {};
+    if (SUCCEEDED(link->GetPath(target, 32768, nullptr, 0)))
+      ours = fblogic::IsFraBrowserExePath(WideToUtf8(target));
+  }
+  if (file) file->Release();
+  link->Release();
+  // Cancella solo un FraBrowser.lnk che punta davvero a FraBrowser.exe:
+  // un collegamento omonimo dell'utente verso altro resta intatto.
+  return !ours || DeleteFileW(linkPath.c_str()) != FALSE;
+}
+void SyncShortcuts() {
+  wchar_t exeBuf[32768] = {};
+  DWORD n = GetModuleFileNameW(nullptr, exeBuf, 32768);
+  if (!n || n >= 32768) return;
+  const std::wstring exePath = exeBuf;
+  struct Target { KNOWNFOLDERID folder; bool desktop; const char* label; };
+  const Target targets[] = {{FOLDERID_Programs, false, "Start"},
+                            {FOLDERID_Desktop, true, "Desktop"}};
+  for (const Target& t : targets) {
+    std::wstring dir = KnownFolder(t.folder);
+    if (dir.empty()) continue;
+    std::wstring linkPath = dir + L"\\FraBrowser.lnk";
+    bool ok = ShortcutEnabled(t.desktop)
+                  ? CreateOrUpdateShortcut(linkPath, exePath)
+                  : RemoveOurShortcut(linkPath);
+    LogLine(std::string("Collegamento ") + t.label + ": " +
+            (ok ? "ok" : "FALLITO") + " " + WideToUtf8(linkPath));
+  }
+}
+void SetShortcutEnabled(bool desktop, bool enabled) {
+  bool startMenu = ShortcutEnabled(false);
+  bool desk = ShortcutEnabled(true);
+  if (desktop) desk = enabled; else startMenu = enabled;
+  WriteFileAtomic(g_baseDir + L"\\shortcuts.ini",
+                  fblogic::ShortcutPrefsText(startMenu, desk));
+  SyncShortcuts();
+}
 
 // ------------------------------------------------- profilo stabile (3.0.7)
 // Cookie/login WebView2 vivono in %LOCALAPPDATA%\FraBrowser\WebView2,
@@ -2516,7 +2602,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.7", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.8", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -2960,7 +3046,7 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.4.7 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.4.8 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4374,7 +4460,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.4.7 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.4.8 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5551,7 +5637,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.4.7 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.4.8 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -5946,7 +6032,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.7",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.8",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6101,7 +6187,7 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
   SetErrorDetail(L"creazione environment WebView2 fallita (" +
                  Utf8ToWide(where) + L", tentativo " +
                  std::to_wstring(g_envAttempt) + L"), HRESULT " + HrHex(hr));
-  // 3.4.7: un environment che non nasce NON significa runtime assente.
+  // 3.4.8: un environment che non nasce NON significa runtime assente.
   // Prima, dopo 3 tentativi, FraBrowser nascondeva la finestra e
   // avviava comunque l'installer Microsoft: ricerca bloccata, finestra
   // "chiusa" con avviso installazione, poi runtime gia presente e
@@ -6355,6 +6441,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
                 g_listCache.c_str(), TRUE);
   }
   NativeLoadData();
+  SyncShortcuts();
   PerfMark("dati caricati");
   g_blockedDomains = BuiltinStore();
   g_listInfo.count = (int64_t)g_blockedDomains.size();
@@ -6395,8 +6482,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.7.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.7.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.8.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.8.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

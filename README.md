@@ -4,7 +4,9 @@ Browser per Windows leggero, costruito sul motore **Microsoft Edge WebView2** gi
 
 ## Download
 
-Scarica `FraBrowser-Windows.zip` dall'ultima release, estrai tutto in una cartella e apri `FraBrowser.exe`.
+Consigliato: scarica `FraBrowser-Setup.exe` dall'ultima release e segui il wizard (percorso a scelta, collegamenti Start/Desktop, avvio al termine, disinstallazione da Impostazioni di Windows; installazione per-utente, niente admin, aggiornamenti senza perdere dati/cookie).
+
+Portable: scarica `FraBrowser-Windows.zip`, estrai tutto in una cartella e apri `FraBrowser.exe`.
 
 Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla prima pagina web (serve la connessione). Se Windows SmartScreen avvisa: **Ulteriori informazioni → Esegui comunque**.
 
@@ -16,6 +18,7 @@ Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla p
 - Nuova scheda con saluto, ricerca centrale e scorciatoie personalizzabili
 - Cronologia e preferiti
 - Impostazioni complete: lingua (English di default, Italiano, Español, Français, Deutsch, Português), tema, zoom, motore di ricerca, avvio, homepage, download, privacy, prestazioni
+- **Setup wizard + collegamenti senza .exe** (3.4.8): `FraBrowser-Setup.exe` moderno con percorso a scelta (default per-utente, niente admin), collegamenti Start/Desktop chiamati FraBrowser con icona corretta, avvio al termine e disinstallazione da Impostazioni di Windows; aggiornamento senza perdere dati/cookie. Anche la portable crea/aggiorna gli stessi collegamenti a ogni avvio senza doppioni, disattivabili in Impostazioni → Informazioni e aggiornamenti.
 - **Niente falso installer WebView2** (3.4.7): se il runtime è già presente, un environment lento/occupato alla prima ricerca non avvia più l’installer Microsoft e non nasconde la finestra; retry brevi sullo stesso profilo/cookie con UI viva, installer solo se il runtime non viene davvero rilevato.
 - **Shields**: adblocker in stile Brave con liste EasyList/EasyPrivacy, contatori, whitelist per sito, cosmetic filtering, blocco fingerprinting di base, upgrade HTTPS, blocco invio cookie di terze parti e gestione annunci YouTube pre/mid-roll (overlay nascosto, Salta automatico, mute/accelerazione e ripristino volume)
 - Risparmio memoria: scarto delle schede inattive dopo 5 minuti
@@ -44,4 +47,4 @@ Scorciatoie globali: `Ctrl+T` nuova scheda, `Ctrl+W` chiudi, `Ctrl+L` barra indi
 
 ## Sorgenti
 
-L'app nativa Win32 + WebView2 è in `native/` (`main.cpp` backend WebView2/Shields/updater, `native_ui.inc` interfaccia Win32/GDI+, `i18n.inc` dizionario lingue, `update_zip.h` ZIP/CRX per updater ed estensioni, `shields.js` script Shields incorporato). La build di sviluppo usa zig per cross-compilare da Linux e richiede l'SDK WebView2 e l'Evergreen Bootstrapper Microsoft in locale, non inclusi nel repo.
+L'app nativa Win32 + WebView2 è in `native/` (`main.cpp` backend WebView2/Shields/updater/collegamenti, `native_ui.inc` interfaccia Win32/GDI+, `setup.cpp` wizard di installazione/disinstallazione, `shortcut_logic.h` logica condivisa collegamenti, `i18n.inc` dizionario lingue, `update_zip.h` ZIP/CRX per updater ed estensioni, `shields.js` script Shields incorporato). La build di sviluppo usa zig per cross-compilare da Linux e richiede l'SDK WebView2 e l'Evergreen Bootstrapper Microsoft in locale, non inclusi nel repo.
