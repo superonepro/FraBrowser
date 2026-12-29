@@ -1,4 +1,4 @@
-// FraBrowser 3.5.3 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.4 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -47,7 +47,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "shortcut_logic.h"
 #include "default_browser.h"
 
-const char* const kAppVersion = "3.5.3";
+const char* const kAppVersion = "3.5.4";
 
 namespace {
 
@@ -920,7 +920,7 @@ void SetShortcutEnabled(bool desktop, bool enabled) {
                   fblogic::ShortcutPrefsText(startMenu, desk));
   SyncShortcuts();
 }
-// Candidatura browser predefinito (3.5.3): registrata a ogni avvio
+// Candidatura browser predefinito (3.5.4): registrata a ogni avvio
 // come i collegamenti, cosi' percorso exe segue update/spostamenti
 // portable. Registrarsi NON cambia il predefinito: la scelta resta
 // all'utente in Impostazioni Windows (UserChoice protetto).
@@ -2641,7 +2641,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.3", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.4", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3066,11 +3066,14 @@ struct HttpsResult {
   int status = 0;
   std::string body;
   std::string error;
+  std::string location;  // header Location (redirect non seguito)
 };
-// GET HTTPS con redirect (asset GitHub -> storage), limite dimensione e
-// callback progresso (byte scaricati, totale da Content-Length o 0).
-HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
-                          const std::function<void(size_t, size_t)>& progress) {
+// Richiesta HTTPS. followRedirect=false: restituisce status+Location
+// senza scaricare il corpo (controllo release/asset senza GitHub API,
+// quindi niente HTTP 403 da limite API anonimo).
+HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
+                         bool followRedirect, size_t maxBytes,
+                         const std::function<void(size_t, size_t)>& progress) {
   HttpsResult result;
   if (!StartsWith(url, "https://")) {
     result.error = "URL non HTTPS rifiutato";
@@ -3085,7 +3088,7 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.3 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.4 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -3093,20 +3096,20 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 60000);
-  DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+  DWORD redirectPolicy = followRedirect
+      ? WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP
+      : WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
   WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy,
                    sizeof(redirectPolicy));
   HINTERNET conn =
       WinHttpConnect(session, Utf8ToWide(host).c_str(),
                      INTERNET_DEFAULT_HTTPS_PORT, 0);
   HINTERNET req = conn ? WinHttpOpenRequest(
-                             conn, L"GET", Utf8ToWide(path).c_str(), nullptr,
+                             conn, method, Utf8ToWide(path).c_str(), nullptr,
                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                              WINHTTP_FLAG_SECURE)
                        : nullptr;
-  const wchar_t* headers =
-      L"Accept: application/vnd.github+json\r\n"
-      L"X-GitHub-Api-Version: 2022-11-28\r\n";
+  const wchar_t* headers = L"Accept: */*\r\n";
   if (req && WinHttpSendRequest(req, headers, (DWORD)-1,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
       WinHttpReceiveResponse(req, nullptr)) {
@@ -3115,20 +3118,29 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
                         WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
                         WINHTTP_NO_HEADER_INDEX);
     result.status = (int)status;
+    wchar_t locBuf[4096] = {};
+    DWORD locSize = sizeof(locBuf);
+    if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+                            WINHTTP_HEADER_NAME_BY_INDEX, locBuf, &locSize,
+                            WINHTTP_NO_HEADER_INDEX))
+      result.location = WideToUtf8(locBuf);
     DWORD64 contentLength = 0;
     DWORD clSize = sizeof(contentLength);
     WinHttpQueryHeaders(req,
                         WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
                         WINHTTP_HEADER_NAME_BY_INDEX, &contentLength, &clSize,
                         WINHTTP_NO_HEADER_INDEX);
-    if (status != 200) {
+    bool redirect = status >= 300 && status < 400;
+    if (!followRedirect && redirect) {
+      result.ok = !result.location.empty();
+      if (!result.ok) result.error = "redirect senza destinazione";
+    } else if (status != 200) {
       result.error = "HTTP " + std::to_string(status);
-      if (status == 404)
-        result.error +=
-            " (repo o release non trovati: serve una release pubblica "
-            "superonepro/FraBrowser)";
+      if (status == 404) result.error += " (non trovato su GitHub)";
       else if (status == 403)
-        result.error += " (limite GitHub API o accesso negato)";
+        result.error += " (GitHub ha rifiutato la richiesta)";
+    } else if (std::wstring(method) == L"HEAD") {
+      result.ok = true;
     } else {
       result.ok = true;
       char buf[65536];
@@ -3160,6 +3172,20 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
   WinHttpCloseHandle(session);
   return result;
 }
+HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
+                          const std::function<void(size_t, size_t)>& progress) {
+  return HttpsRequest(url, L"GET", true, maxBytes, progress);
+}
+// Tag da URL .../releases/tag/vX.Y.Z (assoluto o relativo).
+std::string TagFromReleaseUrl(const std::string& url) {
+  const std::string marker = "/releases/tag/";
+  size_t pos = url.find(marker);
+  if (pos == std::string::npos) return "";
+  std::string tag = url.substr(pos + marker.size());
+  size_t cut = tag.find_first_of("/?#\"'<> ");
+  if (cut != std::string::npos) tag = tag.substr(0, cut);
+  return tag;
+}
 
 void StartUpdateCheck(bool manual) {
   if (g_updateBusy.exchange(true)) {
@@ -3175,70 +3201,72 @@ void StartUpdateCheck(bool manual) {
   }
   SetUpdateState("checking", "Controllo aggiornamenti su GitHub…", 0);
   std::thread([manual]() {
-    // Latest + fallback lista release (3.0.5), cache-bust e log completo:
-    // mai un silenzioso "nessuna nuova versione" senza causa.
-    std::string bust = std::to_string((long long)time(nullptr));
-    const std::string urls[] = {
-        "https://api.github.com/repos/superonepro/FraBrowser/releases/latest?fra=" + bust,
-        "https://api.github.com/repos/superonepro/FraBrowser/releases?per_page=10&fra=" + bust};
-    Json release;
-    std::string lastError;
-    bool got = false;
-    for (int attempt = 0; attempt < 2 && !got; ++attempt) {
-      HttpsResult res = DownloadHttps(urls[attempt], 2u * 1024 * 1024, nullptr);
-      LogLine("Updater: GET " + urls[attempt] + " status=" +
-              std::to_string(res.status) + " bytes=" +
-              std::to_string(res.body.size()) + " ok=" + (res.ok ? "1" : "0") +
+    // 3.5.4: NIENTE GitHub API (limite anonimo -> HTTP 403 visto da
+    // Valerio). releases/latest redirige a .../releases/tag/vX.Y.Z:
+    // leggiamo solo l'header Location. Fallback: pagina HTML release.
+    const std::string base =
+        "https://github.com/superonepro/FraBrowser/releases";
+    std::string tag, lastError;
+    {
+      HttpsResult res = HttpsRequest(base + "/latest", L"HEAD", false, 0, nullptr);
+      LogLine("Updater: HEAD releases/latest status=" +
+              std::to_string(res.status) + " location=" + res.location +
               (res.error.empty() ? "" : " error=" + res.error) +
               " current=" + kAppVersion);
-      if (!res.ok) { lastError = res.error; continue; }
-      Json parsed;
-      if (!ParseJson(res.body, parsed)) { lastError = "JSON GitHub non valido"; continue; }
-      if (parsed.type == Json::Obj) { release = parsed; got = true; }
-      else if (parsed.type == Json::Arr) {
-        for (const Json& r : parsed.arr) {
-          if (r.type != Json::Obj) continue;
-          const Json* draft = r.Find("draft");
-          const Json* pre = r.Find("prerelease");
-          if ((draft && draft->type == Json::Bool && draft->b) ||
-              (pre && pre->type == Json::Bool && pre->b)) continue;
-          release = r; got = true; break;
-        }
-        if (!got) lastError = "nessuna release pubblica nella lista GitHub";
-      } else lastError = "risposta GitHub non valida";
+      tag = TagFromReleaseUrl(res.location);
+      if (tag.empty()) lastError = res.error.empty() ? "redirect release non letto" : res.error;
     }
-    if (!got) {
+    if (tag.empty()) {  // alcuni proxy rifiutano HEAD: riprova GET
+      HttpsResult res = HttpsRequest(base + "/latest", L"GET", false, 0, nullptr);
+      LogLine("Updater: GET releases/latest status=" +
+              std::to_string(res.status) + " location=" + res.location +
+              (res.error.empty() ? "" : " error=" + res.error));
+      tag = TagFromReleaseUrl(res.location);
+      if (tag.empty() && !res.error.empty()) lastError = res.error;
+    }
+    if (tag.empty()) {  // fallback: primo tag nella pagina release
+      HttpsResult res = DownloadHttps(base, 4u * 1024 * 1024, nullptr);
+      LogLine("Updater: GET releases status=" + std::to_string(res.status) +
+              " bytes=" + std::to_string(res.body.size()) +
+              (res.error.empty() ? "" : " error=" + res.error));
+      tag = TagFromReleaseUrl(res.body);
+      if (tag.empty())
+        lastError = res.error.empty() ? "nessuna release trovata su GitHub" : res.error;
+    }
+    if (tag.empty()) {
       SetUpdateState("error",
                      "Controllo aggiornamenti fallito: " + lastError +
-                         ". Riprova o scarica lo zip da GitHub Releases.",
+                         ". Controlla la connessione e riprova, oppure scarica "
+                         "FraBrowser-Setup.exe da github.com/superonepro/FraBrowser/releases.",
                      0);
       g_updateBusy.store(false);
       return;
     }
-    std::string tag = release.GetStr("tag_name");
     std::string latest = tag;
     if (!latest.empty() && (latest[0] == 'v' || latest[0] == 'V'))
       latest = latest.substr(1);
+    // Download diretto asset (niente API): zip per l'update in-place,
+    // Setup come fallback se lo zip manca nella release.
+    std::string zipUrl = base + "/download/" + tag + "/FraBrowser-Windows.zip";
+    std::string setupUrl = base + "/download/" + tag + "/FraBrowser-Setup.exe";
     std::string assetUrl;
-    int64_t assetSize = 0;
-    const Json* assets = release.Find("assets");
-    if (assets && assets->type == Json::Arr) {
-      for (const Json& a : assets->arr) {
-        if (a.GetStr("name") == "FraBrowser-Windows.zip") {
-          assetUrl = a.GetStr("browser_download_url");
-          assetSize = (int64_t)a.GetNum("size", 0);
-          break;
-        }
+    if (CompareVersions(latest, kAppVersion) > 0) {
+      HttpsResult z = HttpsRequest(zipUrl, L"HEAD", false, 0, nullptr);
+      LogLine("Updater: HEAD zip status=" + std::to_string(z.status));
+      if (z.ok || z.status == 200) assetUrl = zipUrl;
+      else {
+        HttpsResult su = HttpsRequest(setupUrl, L"HEAD", false, 0, nullptr);
+        LogLine("Updater: HEAD setup status=" + std::to_string(su.status));
+        if (su.ok || su.status == 200) assetUrl = setupUrl;
       }
     }
     LogLine("Updater: tag=" + tag + " latest=" + latest +
-            " asset=" + (assetUrl.empty() ? std::string("(manca)") : assetUrl) +
-            " assetSize=" + std::to_string(assetSize));
+            " asset=" + (assetUrl.empty() ? std::string("(manca)") : assetUrl));
     {
       std::lock_guard<std::mutex> lock(g_updateMutex);
       g_update.latest = latest;
       g_update.assetUrl = assetUrl;
-      g_update.assetSize = assetSize;
+      g_update.assetSize = 0;
       g_update.manual = manual;
     }
     if (latest.empty() || ParseVersion(latest).empty()) {
@@ -3251,7 +3279,8 @@ void StartUpdateCheck(bool manual) {
     } else if (assetUrl.empty()) {
       SetUpdateState("error",
                      "Disponibile v" + latest +
-                         " ma manca l'asset FraBrowser-Windows.zip nella release",
+                         " ma mancano zip e Setup nella release: scaricala da "
+                         "github.com/superonepro/FraBrowser/releases/tag/" + tag,
                      0);
     } else {
       SetUpdateState("available",
@@ -3327,10 +3356,39 @@ void StartUpdateInstall() {
           }
         });
     if (!res.ok) {
-      fail("Download aggiornamento fallito: " + res.error);
+      fail("Download aggiornamento fallito: " + res.error + ". Riprova o scarica FraBrowser-Setup.exe da github.com/superonepro/FraBrowser/releases.");
       return;
     }
     SetUpdateState("installing", "Installazione v" + latest + "…", 100);
+    // Fallback Setup (zip assente nella release): salva e avvia il
+    // wizard, che aggiorna senza perdere dati/cookie.
+    if (assetUrl.size() > 4 &&
+        assetUrl.compare(assetUrl.size() - 4, 4, ".exe") == 0) {
+      if (res.body.size() < 100000 || res.body[0] != 'M' || res.body[1] != 'Z') {
+        fail("Aggiornamento non valido: Setup scaricato non è un exe");
+        return;
+      }
+      std::wstring updateDir = g_baseDir + L"\\update";
+      EnsureDir(updateDir);
+      std::wstring setupPath = updateDir + L"\\FraBrowser-Setup.exe";
+      if (!WriteFileBytes(setupPath, (const unsigned char*)res.body.data(),
+                          res.body.size())) {
+        fail("Impossibile salvare il Setup di aggiornamento");
+        return;
+      }
+      HINSTANCE launched = ShellExecuteW(nullptr, L"open", setupPath.c_str(),
+                                         nullptr, nullptr, SW_SHOWNORMAL);
+      if ((INT_PTR)launched <= 32) {
+        fail("Setup scaricato in " + WideToUtf8(setupPath) +
+             " ma non si è avviato: aprilo a mano");
+        return;
+      }
+      SetUpdateState("ready",
+                     "Setup v" + latest + " avviato: completa il wizard per aggiornare",
+                     100);
+      g_updateBusy.store(false);
+      return;
+    }
     std::vector<unsigned char> zip(res.body.begin(), res.body.end());
     std::vector<unsigned char> exeBytes;
     std::string zipError;
@@ -4499,7 +4557,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.3 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.4 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5676,7 +5734,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.3 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.4 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6089,7 +6147,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.3",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.4",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6550,8 +6608,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.3.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.3.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.4.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.4.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
