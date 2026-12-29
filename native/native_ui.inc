@@ -261,6 +261,11 @@ const ShortcutItem kDefaultShortcuts[] = {
 // ------------------------------------------------------------ utilita' UI
 double Dpi() { return DpiScale(); }
 int S(double v) { return (int)std::lround(v * Dpi()); }
+// 3.5.1: proporzioni Chrome reali, non UI ingigantita. Schede 36px,
+// toolbar 42px, omnibox 30px; prima 42+48=90px di chrome.
+int TabStripH() { return S(36); }
+int ToolbarH() { return S(42); }
+int CaptionButtonW() { return S(44); }
 int64_t TickMs() { return (int64_t)GetTickCount64(); }
 uint64_t HashMix64(uint64_t h, uint64_t v) {
   h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
@@ -307,7 +312,7 @@ RECT ClientRect(HWND h) {
   return r;
 }
 int ChromeTop() {
-  return S(90) + (g_settings.bookmarksBar ? S(32) : 0);
+  return TabStripH() + ToolbarH() + (g_settings.bookmarksBar ? S(28) : 0);
 }
 bool ParseHexColor(const std::string& text, COLORREF& out) {
   std::string h = text;
@@ -478,6 +483,12 @@ void RefreshPalette() {
     g_pal.ntBg2 = RGB(0x20, 0x21, 0x24);
   }
 }
+COLORREF NewTabSearchBg() {
+  // Unica fonte di verita' pillola+EDIT: prima pillola pillFocus
+  // (#303134) e EDIT pill (#202124) = striscia nera centrale.
+  return g_pal.light && !g_settings.customTheme ? RGB(255,255,255)
+                                                 : g_pal.pillFocus;
+}
 bool FontFamilyAvailable(const wchar_t* family) {
   struct Ctx { bool found = false; };
   Ctx ctx;
@@ -526,11 +537,11 @@ void ClearFonts() {
 }
 // 3.4.5: font dedicato e inequivocabile per omnibox e ricerca Nuova
 // scheda. Niente famiglia Variable e niente dipendenza dalla cache
-// generale: Segoe UI 15px scalato DPI, ricreato dopo ClearFonts/DPI.
+// generale: Segoe UI 14px scalato DPI, ricreato dopo ClearFonts/DPI.
 HFONT EditBarFont() {
   static HFONT cached = nullptr;
   static int cachedPx = 0;
-  int px = std::max(15, S(15));
+  int px = std::max(14, S(14));
   if (cached && cachedPx == px) return cached;
   if (cached) DeleteObject(cached);
   cached = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -784,7 +795,7 @@ void RefreshAddressEdit() {
   // invalidazione + repaint sincrono di entrambi, solo al cambio focus.
   if (!g_hwnd || g_fullscreen) return;
   RECT c = ClientRect(g_hwnd);
-  RECT toolbar{0, S(42), c.right, S(90)};
+  RECT toolbar{0, TabStripH(), c.right, TabStripH() + ToolbarH()};
   InvalidateRect(g_hwnd, &toolbar, FALSE);
   if (g_addressEdit) InvalidateRect(g_addressEdit, nullptr, TRUE);
   UpdateWindow(g_hwnd);
@@ -811,17 +822,17 @@ void InvalidateFull() {
 }
 void InvalidateCaption() {
   RECT c = ClientRect(g_hwnd);
-  InvalidateMainRect(RECT{c.right - S(46) * 3, 0, c.right, S(42)});
+  InvalidateMainRect(RECT{c.right - CaptionButtonW() * 3, 0, c.right, TabStripH()});
 }
 int CaptionButtonAtScreenPoint(HWND hwnd, POINT screen) {
   if (!hwnd || g_fullscreen) return 0;
   POINT p = screen;
   ScreenToClient(hwnd, &p);
   RECT c = ClientRect(hwnd);
-  if (p.y < 0 || p.y >= S(42)) return 0;
-  if (p.x >= c.right - S(46) && p.x < c.right) return 3;
-  if (p.x >= c.right - S(92) && p.x < c.right - S(46)) return 2;
-  if (p.x >= c.right - S(138) && p.x < c.right - S(92)) return 1;
+  if (p.y < 0 || p.y >= TabStripH()) return 0;
+  if (p.x >= c.right - CaptionButtonW() && p.x < c.right) return 3;
+  if (p.x >= c.right - CaptionButtonW()*2 && p.x < c.right - CaptionButtonW()) return 2;
+  if (p.x >= c.right - CaptionButtonW()*3 && p.x < c.right - CaptionButtonW()*2) return 1;
   return 0;
 }
 void UpdateCaptionPress(HWND hwnd, POINT screen) {
@@ -3416,14 +3427,14 @@ void DrawFavicon(HDC dc, const std::string& url, RECT r) {
 }
 
 // ------------------------------------------------------------ geometria
-int CaptionWidth() { return g_fullscreen ? 0 : S(46) * 3; }
+int CaptionWidth() { return g_fullscreen ? 0 : CaptionButtonW() * 3; }
 RECT TabStripRect() {
   RECT c = ClientRect(g_hwnd);
-  return RECT{0, 0, c.right, g_fullscreen ? 0 : S(42)};
+  return RECT{0, 0, c.right, g_fullscreen ? 0 : TabStripH()};
 }
 RECT ToolbarRect() {
   RECT c = ClientRect(g_hwnd);
-  return RECT{0, S(42), c.right, g_fullscreen ? S(42) : S(90)};
+  return RECT{0, TabStripH(), c.right, g_fullscreen ? TabStripH() : TabStripH() + ToolbarH()};
 }
 double ComputeTabTargetW() {
   RECT c = ClientRect(g_hwnd);
@@ -3444,10 +3455,10 @@ void LayoutTabRects() {
     t.targetW = t.closing ? 0 : t.pinned ? S(48) : target;
     if (ReducedMotion()) t.animW = t.targetW;
     int w = (int)std::lround(t.animW);
-    t.rect = RECT{(int)std::lround(x), S(7), (int)std::lround(x) + w, S(42)};
-    int cs = S(20);
-    t.closeRect = RECT{t.rect.right - cs - S(8), S(14),
-                       t.rect.right - S(8), S(14) + cs};
+    t.rect = RECT{(int)std::lround(x), S(5), (int)std::lround(x) + w, TabStripH()};
+    int cs = S(18);
+    t.closeRect = RECT{t.rect.right - cs - S(7), S(11),
+                       t.rect.right - S(7), S(11) + cs};
     x += t.animW + S(2);
   }
 }
@@ -3458,7 +3469,7 @@ RECT NewTabButtonRect() {
   RECT c = ClientRect(g_hwnd);
   int left = (int)std::lround(x) + S(2);
   left = std::min(left, (int)c.right - CaptionWidth() - S(36));
-  return RECT{left, S(10), left + S(28), S(38)};
+  return RECT{left, S(6), left + S(26), S(32)};
 }
 // Indici in g_extensions da mostrare come icone toolbar (3.4.6):
 // pin scelti dall'utente, oppure in automatico le prime attive.
@@ -3496,7 +3507,7 @@ struct ToolbarGeom {
 };
 ToolbarGeom GetToolbarGeom() {
   RECT c = ClientRect(g_hwnd);
-  int y = S(42) + S(8), h = S(32);
+  int y = TabStripH() + S(6), h = S(30);
   ToolbarGeom g;
   int x = S(8);
   auto btn = [&]() {
@@ -3512,15 +3523,15 @@ ToolbarGeom GetToolbarGeom() {
   int extButtons = (int)g.extIndices.size() +
                    (!g_extensions.empty() && !g_profileLocked ? 1 : 0);
   int rightCount = 6 + extButtons;
-  int rightButtons = S(32) * rightCount + S(2) * (rightCount - 1) + S(8);
+  int rightButtons = S(30) * rightCount + S(2) * (rightCount - 1) + S(8);
   int omniLeft = x + S(6);
   int omniRight = c.right - rightButtons - S(6);
-  g.omni = RECT{omniLeft, S(42) + S(8), std::max(omniLeft + S(80), omniRight),
-                S(42) + S(40)};
-  g.lock = RECT{g.omni.left + S(10), g.omni.top + S(8),
-                g.omni.left + S(28), g.omni.bottom - S(8)};
-  g.star = RECT{g.omni.right - S(36), g.omni.top + S(4),
-                g.omni.right - S(8), g.omni.bottom - S(4)};
+  g.omni = RECT{omniLeft, TabStripH() + S(6), std::max(omniLeft + S(80), omniRight),
+                TabStripH() + S(36)};
+  g.lock = RECT{g.omni.left + S(9), g.omni.top + S(7),
+                g.omni.left + S(26), g.omni.bottom - S(7)};
+  g.star = RECT{g.omni.right - S(34), g.omni.top + S(3),
+                g.omni.right - S(7), g.omni.bottom - S(3)};
   x = c.right - rightButtons;
   auto rbtn = [&]() {
     RECT r{x, y, x + h, y + h};
@@ -3628,7 +3639,7 @@ void EnsureMainHits() {
     int bx = S(10);
     for (size_t i = 0; i < g_bookmarks.size() && bx < c.right - S(60); ++i) {
       int bw = std::min(S(160), S(30) + (int)g_bookmarks[i].title.size() * S(7));
-      RECT r{bx, S(92), bx + bw, S(120)};
+      RECT r{bx, TabStripH()+ToolbarH()+S(2), bx + bw, ChromeTop()-S(2)};
       g_mainHits.push_back({r, "bookmark-bar", (int64_t)i, nullptr});
       bx += bw + S(4);
     }
@@ -3736,16 +3747,16 @@ RECT ModalExtraRect() {
 }
 RECT CustomizeButtonRect() {
   RECT content = ContentRectClient();
-  int w = S(150), h = S(42);
+  int w = S(132), h = S(36);
   return RECT{content.right - S(20) - w, content.bottom - S(20) - h,
               content.right - S(20), content.bottom - S(20)};
 }
 RECT NewTabSearchRect() {
   RECT content = ContentRectClient();
-  int w = std::min(S(580), (int)(content.right - content.left - S(32)));
+  int w = std::min(S(560), (int)(content.right - content.left - S(32)));
   int cx = (content.left + content.right) / 2;
   int cy = content.top + (content.bottom - content.top) / 2 + S(10);
-  return RECT{cx - w / 2, cy - S(24), cx + w / 2, cy + S(24)};
+  return RECT{cx - w / 2, cy - S(22), cx + w / 2, cy + S(22)};
 }
 
 // Impostazioni: layout deterministico condiviso da paint/controlli/hit.
@@ -3760,93 +3771,93 @@ struct SetItem {
 };
 std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   std::vector<SetItem> items;
-  int y = S(28);
+  int y = S(20);
   auto add = [&](const char* id, int h, bool cs = false, bool ce = false) {
     int scaled = std::string(id) == "title" || cs ? S(h) : DensityPx(h);
     items.push_back({id, y, scaled, cs, ce});
     y += scaled;
   };
-  add("title", 54);
-  add("card-profiles", 34, true);
-  add("profile-current", 76);
-  add("profile-actions", 64);
-  add("profile-account", 76);
-  add("profile-export", 64);
-  add("profile-note", 58, false, true);
-  y += S(18);
-  add("card-appearance", 34, true);
-  add("language", 64);
-  add("theme", 64);
-  add("accent", 64);
-  add("bookmarksbar", 64);
-  add("forcedark", 64);
-  add("zoom", 64, false, true);
-  y += S(18);
-  add("card-theme", 34, true);
-  add("theme-custom", 64);
-  add("theme-presets", 76);
-  add("theme-colors", 96);
-  add("theme-ntcolors", 76);
-  add("newtabbg", 64);
-  add("themeradius", 64);
-  add("themedensity", 64);
-  add("theme-preview", 172);
-  add("theme-reset", 64, false, true);
-  y += S(18);
-  add("card-search", 34, true);
-  add("engine", 64);
-  add("customsearch", 64, false, true);
-  y += S(18);
-  add("card-startup", 34, true);
-  add("startup", 118);
-  add("homepage", 64, false, true);
-  y += S(18);
-  add("card-download", 34, true);
-  add("downloads", 64, false, true);
-  y += S(18);
-  add("card-performance", 34, true);
-  add("memory", 64);
-  add("light", 76);
-  add("hwaccel", 64);
-  if (g_restartNeeded) add("restart", 64);
+  add("title", 48);
+  add("card-profiles", 44, true);
+  add("profile-current", 68);
+  add("profile-actions", 56);
+  add("profile-account", 68);
+  add("profile-export", 56);
+  add("profile-note", 52, false, true);
+  y += S(16);
+  add("card-appearance", 44, true);
+  add("language", 56);
+  add("theme", 56);
+  add("accent", 56);
+  add("bookmarksbar", 56);
+  add("forcedark", 56);
+  add("zoom", 56, false, true);
+  y += S(16);
+  add("card-theme", 44, true);
+  add("theme-custom", 56);
+  add("theme-presets", 68);
+  add("theme-colors", 88);
+  add("theme-ntcolors", 68);
+  add("newtabbg", 56);
+  add("themeradius", 56);
+  add("themedensity", 56);
+  add("theme-preview", 156);
+  add("theme-reset", 56, false, true);
+  y += S(16);
+  add("card-search", 44, true);
+  add("engine", 56);
+  add("customsearch", 56, false, true);
+  y += S(16);
+  add("card-startup", 44, true);
+  add("startup", 108);
+  add("homepage", 56, false, true);
+  y += S(16);
+  add("card-download", 44, true);
+  add("downloads", 56, false, true);
+  y += S(16);
+  add("card-performance", 44, true);
+  add("memory", 56);
+  add("light", 68);
+  add("hwaccel", 56);
+  if (g_restartNeeded) add("restart", 56);
   items.back().cardEnd = true;
-  y += S(18);
-  add("card-privacy", 34, true);
-  add("dns", 64);
-  add("tracking", 76);
-  add("autofill", 64);
-  add("passwordsave", 64);
-  add("extensions", 76);
-  add("exportdata", 64);
-  add("importdata", 64);
-  add("clear", 118);
-  if (!g_clearMsg.empty()) add("clearmsg", 34);
+  y += S(16);
+  add("card-privacy", 44, true);
+  add("dns", 56);
+  add("tracking", 68);
+  add("autofill", 56);
+  add("passwordsave", 56);
+  add("extensions", 68);
+  add("exportdata", 56);
+  add("importdata", 56);
+  add("clear", 108);
+  if (!g_clearMsg.empty()) add("clearmsg", 32);
   items.back().cardEnd = true;
-  y += S(18);
-  add("card-shields", 34, true);
-  add("adblock", 64);
-  add("shieldsmode", 64);
-  add("cosmetic", 64);
-  add("fingerprint", 64);
-  add("https", 64);
-  add("cookies", 64);
-  add("lists", 76);
-  if (!g_listMsg.empty()) add("listmsg", 34);
-  add("whitelist-title", 64);
+  y += S(16);
+  add("card-shields", 44, true);
+  add("adblock", 56);
+  add("shieldsmode", 56);
+  add("cosmetic", 56);
+  add("fingerprint", 56);
+  add("https", 56);
+  add("cookies", 56);
+  add("lists", 68);
+  if (!g_listMsg.empty()) add("listmsg", 32);
+  add("whitelist-title", 56);
   for (size_t i = 0; i < g_settings.whitelist.size(); ++i)
-    add(("whitelist-" + std::to_string(i)).c_str(), 44);
-  add("whitelist-add", 64, false, true);
-  y += S(18);
-  add("card-about", 34, true);
-  add("about", 58);
-  add("update", 76);
+    add(("whitelist-" + std::to_string(i)).c_str(), 40);
+  add("whitelist-add", 56, false, true);
+  y += S(16);
+  add("card-about", 44, true);
+  add("about", 52);
+  add("update", 68);
   if (g_updateUi.state == "downloading" ||
       g_updateUi.state == "installing")
-    add("updateprogress", 22);
-  add("autoupdate", 76);
-  add("startshortcut", 76);
-  add("desktopshortcut", 76, false, true);
-  y += S(60);
+    add("updateprogress", 20);
+  add("autoupdate", 68);
+  add("startshortcut", 68);
+  add("desktopshortcut", 68, false, true);
+  y += S(48);
   totalH = y;
   // Precalcola l'intervallo di ogni card: il paint puo' partire dalla
   // prima riga visibile senza riscansionare tutte le Impostazioni.
@@ -3899,10 +3910,22 @@ const std::vector<SetItem>& BuildSettingsLayout(int& totalH) {
   totalH = g_settingsLayoutTotal;
   return g_settingsLayoutCache;
 }
+bool SettingsHasSidebar() {
+  RECT c = ContentRectClient();
+  return c.right - c.left >= S(980);
+}
+RECT SettingsSidebarRect() {
+  RECT c = ContentRectClient();
+  return RECT{c.left, c.top, c.left + S(248), c.bottom};
+}
 RECT SettingsColumn() {
+  // Chrome Settings 3.5.1: sidebar 248px + colonna contenuto 680px.
+  // Sotto 980px la sidebar sparisce e resta una colonna centrata.
   RECT content = ContentRectClient();
-  int w = std::min(S(720), (int)(content.right - content.left - S(40)));
-  int cx = (content.left + content.right) / 2;
+  int availLeft = SettingsHasSidebar() ? content.left + S(248) : content.left;
+  int availW = content.right - availLeft;
+  int w = std::min(S(680), std::max(S(280), availW - S(48)));
+  int cx = availLeft + availW / 2;
   return RECT{cx - w / 2, content.top, cx + w / 2, content.bottom};
 }
 const SetItem* FindSetItem(const std::vector<SetItem>& items,
@@ -3961,9 +3984,9 @@ int EditLineHeightPx() {
   GetTextMetricsW(dc, &tm);
   SelectObject(dc, old);
   ReleaseDC(nullptr, dc);
-  // Striscia generosa (minimo 24px logici): il testo 15px non deve
+  // Striscia generosa (minimo 22px logici): il testo 14px non deve
   // mai essere schiacciato/tagliato dentro la pillola (3.4.5).
-  cachedHeight = std::max(S(24), (int)tm.tmHeight + S(6));
+  cachedHeight = std::max(S(22), (int)tm.tmHeight + S(5));
   cachedDpi = dpiKey;
   return cachedHeight;
 }
@@ -4130,7 +4153,7 @@ void LayoutControls() {
   // l'overlay copre tutta la client area (con regione).
   RECT search = NewTabSearchRect();
   PositionControl(g_ntSearchEdit,
-                  RECT{search.left + S(48), search.top + S(1),
+                  RECT{search.left + S(46), search.top + S(1),
                        search.right - S(20), search.bottom - S(1)},
                   newtab && !g_modalOpen && !g_profileLocked);
   int totalH = 0;
@@ -4152,17 +4175,17 @@ void LayoutControls() {
                cr.top < ContentRectClient().bottom;
     PositionControl(h, cr, vis);
   };
-  controlFor(g_comboLanguage, "language", 190, 34);
-  controlFor(g_comboTheme, "theme", 190, 34);
-  controlFor(g_comboZoom, "zoom", 190, 34);
-  controlFor(g_comboEngine, "engine", 190, 34);
-  controlFor(g_homepageEdit, "homepage", 230, 34);
-  controlFor(g_comboShieldsMode, "shieldsmode", 190, 34);
-  controlFor(g_comboAccent, "accent", 190, 34);
-  controlFor(g_comboDns, "dns", 190, 34);
-  controlFor(g_customSearchEdit, "customsearch", 230, 34);
-  controlFor(g_comboNewTabBg, "newtabbg", 190, 34);
-  controlFor(g_comboDensity, "themedensity", 190, 34);
+  controlFor(g_comboLanguage, "language", 184, 32);
+  controlFor(g_comboTheme, "theme", 184, 32);
+  controlFor(g_comboZoom, "zoom", 184, 32);
+  controlFor(g_comboEngine, "engine", 184, 32);
+  controlFor(g_homepageEdit, "homepage", 224, 32);
+  controlFor(g_comboShieldsMode, "shieldsmode", 184, 32);
+  controlFor(g_comboAccent, "accent", 184, 32);
+  controlFor(g_comboDns, "dns", 184, 32);
+  controlFor(g_customSearchEdit, "customsearch", 224, 32);
+  controlFor(g_comboNewTabBg, "newtabbg", 184, 32);
+  controlFor(g_comboDensity, "themedensity", 184, 32);
   if (g_findEdit) {
     RECT fr = FindRect();
     PositionControl(g_findEdit,
@@ -4327,7 +4350,7 @@ void PaintCaptionButtons(HDC dc) {
   RECT c = ClientRect(g_hwnd);
   const wchar_t* tips[] = {L"Riduci a icona", L"Ingrandisci", L"Chiudi"};
   for (int i = 0; i < 3; ++i) {
-    RECT r{c.right - S(46) * (3 - i), 0, c.right - S(46) * (2 - i), S(42)};
+    RECT r{c.right - CaptionButtonW() * (3 - i), 0, c.right - CaptionButtonW() * (2 - i), TabStripH()};
     bool hover = g_captionHover == i + 1 &&
                  (!g_captionPressed ||
                   (g_captionPressed == i + 1 && g_captionPressInside));
@@ -4368,9 +4391,9 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   // AddHit nel paint resta soppresso per non duplicarli.
   EnsureMainHits();
   g_buildHits = false;
-  bool paintStrip = RectsIntersect(dirty, RECT{0, 0, client.right, S(42)});
+  bool paintStrip = RectsIntersect(dirty, RECT{0, 0, client.right, TabStripH()});
   bool paintToolbar =
-      RectsIntersect(dirty, RECT{0, S(42), client.right, ChromeTop()});
+      RectsIntersect(dirty, RECT{0, TabStripH(), client.right, ChromeTop()});
   int64_t now = TickMs();
   if (g_fullscreen) { g_buildHits = true; return; }
   // Solo chrome + frame: il contenuto e' dei figli (overlay/WebView)
@@ -4403,8 +4426,8 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
             r.bottom - S(7), g_pal.border, 1);
     if (active || hover) PaintChromeTabShape(dc, r, bg);
     int favSize = S(16);
-    RECT fav{r.left + S(12), r.top + S(9), r.left + S(12) + favSize,
-             r.top + S(9) + favSize};
+    RECT fav{r.left + S(11), r.top + S(7), r.left + S(11) + favSize,
+             r.top + S(7) + favSize};
     if (t.loading) {
       double ang = (now % 700) * 360.0 / 700.0;
       IconReload(dc, RECT{fav.left - S(2), fav.top - S(2), fav.right + S(2),
@@ -4499,7 +4522,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   navButton(tg.home, "home", L"Pagina iniziale", true, 3);
   // Omnibox: pillola AA, ombra appena percettibile e anello focus
   // accent morbido (niente bordo duro/pixelato).
-  RoundRectC(dc, tg.omni, S(16),
+  RoundRectC(dc, tg.omni, S(15),
              g_addressFocused ? g_pal.pillFocus : g_pal.pill,
              g_addressFocused && g_pal.light ? g_pal.border : CLR_INVALID, 1);
   if (active && active->kind == TabKind::Web &&
@@ -4623,15 +4646,15 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   }
   AddHit(g_mainHits, tg.downloads, "downloads", 0, L"Download (Ctrl+J)");
   if (g_settings.bookmarksBar) {
-    FillRectC(dc, RECT{0, S(90), client.right, ChromeTop()}, g_pal.toolbar);
-    LineC(dc, 0, S(90), client.right, S(90), g_pal.light ? g_pal.border : RGB(0x1b, 0x1c, 0x1f), 1);
+    FillRectC(dc, RECT{0, TabStripH()+ToolbarH(), client.right, ChromeTop()}, g_pal.toolbar);
+    LineC(dc, 0, TabStripH()+ToolbarH(), client.right, TabStripH()+ToolbarH(), g_pal.light ? g_pal.border : RGB(0x1b, 0x1c, 0x1f), 1);
     int bx = S(10);
     if (g_bookmarks.empty())
       TextC(dc, L"Nessun preferito — premi la stella per aggiungerne uno",
-            RECT{bx, S(92), client.right - S(10), S(120)}, g_pal.muted, 12);
+            RECT{bx, TabStripH()+ToolbarH()+S(2), client.right - S(10), ChromeTop()-S(2)}, g_pal.muted, 12);
     for (size_t i = 0; i < g_bookmarks.size() && bx < client.right - S(60); ++i) {
       int bw = std::min(S(160), S(30) + (int)g_bookmarks[i].title.size() * S(7));
-      RECT r{bx, S(92), bx + bw, S(120)};
+      RECT r{bx, TabStripH()+ToolbarH()+S(2), bx + bw, ChromeTop()-S(2)};
       if (HitHovered("bookmark-bar", (int64_t)i)) RoundRectC(dc, r, S(9), g_pal.hover);
       IconStar(dc, RECT{r.left + S(4), r.top + S(6), r.left + S(20), r.bottom - S(6)},
                RGB(0xf9, 0xab, 0x00), true);
@@ -4671,7 +4694,7 @@ void PaintButton(HDC dc, RECT r, const std::wstring& label,
   int buttonRadius = (r.bottom - r.top) / 2;
   RoundRectC(dc, r, buttonRadius, bg,
              primary ? bg : g_pal.border, 1);
-  TextC(dc, label, r, fg, 14, primary ? FW_MEDIUM : FW_NORMAL,
+  TextC(dc, label, r, fg, 13, primary ? FW_MEDIUM : FW_MEDIUM,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   AddHit(g_overlayHits, r, id, data);
 }
@@ -4679,11 +4702,11 @@ void PaintSwitchRow(HDC dc, RECT r, const std::wstring& label,
                     const std::wstring& desc, bool on,
                     const std::string& id, bool enabled = true) {
   int textRight = r.right - S(20) - S(56);
-  TextC(dc, label, RECT{r.left + S(20), r.top + S(8), textRight, r.top + S(32)},
-        enabled ? g_pal.text : g_pal.muted, 14);
+  TextC(dc, label, RECT{r.left + S(20), r.top + S(7), textRight, r.top + S(29)},
+        enabled ? g_pal.text : g_pal.muted, 13);
   if (!desc.empty())
     TextC(dc, desc,
-          RECT{r.left + S(20), r.top + S(32), textRight, r.bottom - S(4)},
+          RECT{r.left + S(20), r.top + S(29), textRight, r.bottom - S(4)},
           g_pal.muted, 12, FW_NORMAL,
           DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
   RECT sw{r.right - S(20) - S(44), r.top + (r.bottom - r.top - S(24)) / 2,
@@ -4803,16 +4826,16 @@ void PaintNewTab(HDC dc, RECT content) {
   int rise = (int)std::lround((1 - EaseOut(g_contentAnim)) * S(8));
   if (!g_settings.customTheme) FillRectC(dc, content, g_pal.ntBg2);
   // Logo testuale pulito come Nuova scheda Chrome: niente card/globo.
-  RECT logo{cx - S(220), cy - S(178) + rise, cx + S(220), cy - S(112) + rise};
+  RECT logo{cx - S(190), cy - S(154) + rise, cx + S(190), cy - S(100) + rise};
   {
     std::wstring fra = L"Fra", browser = L"Browser";
-    int w1 = TextWidth(dc, fra, 56, FW_MEDIUM);
-    int w2 = TextWidth(dc, browser, 56, FW_MEDIUM);
+    int w1 = TextWidth(dc, fra, 44, FW_MEDIUM);
+    int w2 = TextWidth(dc, browser, 44, FW_MEDIUM);
     int x = cx - (w1 + w2) / 2;
     TextC(dc, fra, RECT{x, logo.top, x + w1 + S(4), logo.bottom}, g_pal.text,
-          56, FW_MEDIUM);
+          44, FW_MEDIUM);
     TextC(dc, browser, RECT{x + w1, logo.top, x + w1 + w2 + S(4), logo.bottom},
-          g_pal.muted, 56, FW_MEDIUM);
+          g_pal.muted, 44, FW_MEDIUM);
   }
   if (g_prefGreeting) {
     SYSTEMTIME st{};
@@ -4827,8 +4850,8 @@ void PaintNewTab(HDC dc, RECT content) {
     TextC(dc,
           TrW(std::wstring(hello)) +
               (greetName.empty() ? L"" : L", " + greetName),
-          RECT{cx - S(260), cy - S(104) + rise, cx + S(260), cy - S(76) + rise},
-          g_pal.text, 21, FW_MEDIUM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+          RECT{cx - S(240), cy - S(92) + rise, cx + S(240), cy - S(68) + rise},
+          g_pal.text, 18, FW_MEDIUM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     static std::wstring whenCache;
     static int whenMinute = -1;
     static std::string whenLang;
@@ -4847,22 +4870,19 @@ void PaintNewTab(HDC dc, RECT content) {
     }
     const std::wstring& when = whenCache;
     TextC(dc, when,
-          RECT{cx - S(320), cy - S(76) + rise, cx + S(320), cy - S(52) + rise},
-          g_pal.muted, 14, FW_NORMAL, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+          RECT{cx - S(300), cy - S(68) + rise, cx + S(300), cy - S(46) + rise},
+          g_pal.muted, 13, FW_NORMAL, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   }
   RECT search = NewTabSearchRect();
   search.top += rise;
   search.bottom += rise;
   if (g_pal.light && !g_settings.customTheme)
-    SoftShadow(dc, search, S(24), S(6), S(1), 28);
-  RoundRectC(dc, search, S(24),
-             g_pal.light && !g_settings.customTheme
-                 ? RGB(255, 255, 255)
-                 : g_pal.pillFocus,
+    SoftShadow(dc, search, S(22), S(6), S(1), 28);
+  RoundRectC(dc, search, S(22), NewTabSearchBg(),
              g_pal.light ? g_pal.border : CLR_INVALID, 1);
   AddHit(g_overlayHits, search, "focus-ntsearch");
-  IconSearch(dc, RECT{search.left + S(14), search.top + S(11),
-                      search.left + S(44), search.bottom - S(11)},
+  IconSearch(dc, RECT{search.left + S(13), search.top + S(10),
+                      search.left + S(41), search.bottom - S(10)},
              g_pal.muted);
   if (g_prefShortcuts) {
     static std::vector<ShortcutItem> allCache;
@@ -4877,12 +4897,12 @@ void PaintNewTab(HDC dc, RECT content) {
       for (auto& c : g_customShortcuts) allCache.push_back(c);
     }
     const std::vector<ShortcutItem>& all = allCache;
-    int tileW = S(112), tileH = S(112);
+    int tileW = S(96), tileH = S(96);
     int perRow = std::max(1, std::min((int)all.size() + 1,
                                       (int)((content.right - content.left - S(32)) /
                                             tileW)));
     int rows = (int)((all.size() + 1 + perRow - 1) / perRow);
-    int startY = search.bottom + S(34);
+    int startY = search.bottom + S(28);
     for (size_t i = 0; i <= all.size(); ++i) {
       int row = (int)i / perRow, col = (int)i % perRow;
       int rowCount = std::min(perRow, (int)all.size() + 1 - row * perRow);
@@ -4895,9 +4915,9 @@ void PaintNewTab(HDC dc, RECT content) {
       int lift = 0;
       if (hover) RoundRectC(dc, tile, S(8), g_pal.hover);
       RECT circle{cx, 0, cx, 0};
-      circle = RECT{tile.left + (tileW - S(48)) / 2, tile.top + S(16) + lift,
-                    tile.left + (tileW + S(48)) / 2,
-                    tile.top + S(64) + lift};
+      circle = RECT{tile.left + (tileW - S(44)) / 2, tile.top + S(12) + lift,
+                    tile.left + (tileW + S(44)) / 2,
+                    tile.top + S(56) + lift};
       CircleC(dc, circle, g_pal.light ? RGB(0xf0,0xf4,0xf9) : g_pal.toolbar);
       if (isAdd) {
         int ccx = (circle.left + circle.right) / 2;
@@ -4905,7 +4925,7 @@ void PaintNewTab(HDC dc, RECT content) {
         LineC(dc, ccx - S(9), ccy, ccx + S(9), ccy, g_pal.muted, 2);
         LineC(dc, ccx, ccy - S(9), ccx, ccy + S(9), g_pal.muted, 2);
         TextC(dc, L"Aggiungi",
-              RECT{tile.left, tile.top + S(74) + lift, tile.right,
+              RECT{tile.left, tile.top + S(64) + lift, tile.right,
                    tile.bottom + lift},
               g_pal.text, 13, FW_NORMAL,
               DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -4913,10 +4933,10 @@ void PaintNewTab(HDC dc, RECT content) {
       } else {
         std::wstring initial = W(all[i].name.substr(0, 1));
         if (!initial.empty()) initial[0] = (wchar_t)towupper(initial[0]);
-        TextC(dc, initial, circle, g_pal.text, 22, FW_SEMIBOLD,
+        TextC(dc, initial, circle, g_pal.text, 20, FW_SEMIBOLD,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         TextC(dc, W(all[i].name),
-              RECT{tile.left + S(4), tile.top + S(74) + lift,
+              RECT{tile.left + S(4), tile.top + S(64) + lift,
                    tile.right - S(4), tile.bottom + lift},
               g_pal.text, 13, FW_NORMAL,
               DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -4939,11 +4959,11 @@ void PaintNewTab(HDC dc, RECT content) {
   }
   RECT cust = CustomizeButtonRect();
   RoundRectC(dc, cust, S(18), g_pal.panel, g_pal.border, 1);
-  IconPencil(dc, RECT{cust.left + S(14), cust.top + S(10), cust.left + S(36),
-                      cust.bottom - S(10)}, g_pal.text);
+  IconPencil(dc, RECT{cust.left + S(12), cust.top + S(8), cust.left + S(32),
+                      cust.bottom - S(8)}, g_pal.text);
   TextC(dc, L"Personalizza",
-        RECT{cust.left + S(40), cust.top, cust.right - S(10), cust.bottom},
-        g_pal.text, 14);
+        RECT{cust.left + S(36), cust.top, cust.right - S(10), cust.bottom},
+        g_pal.text, 13);
   AddHit(g_overlayHits, cust, "nt-customize");
 }
 
@@ -4958,6 +4978,65 @@ void PaintInputBackground(HDC dc, RECT r, HWND edit) {
   bool focused = g_focusedEdit == edit;
   RoundRectC(dc, r, S(8), g_pal.input,
              focused ? AccentColor() : g_pal.border, focused ? 2 : 1);
+}
+
+void PaintSettingsSidebar(HDC dc, RECT content,
+                          const std::vector<SetItem>& items) {
+  if (!SettingsHasSidebar()) return;
+  RECT side = SettingsSidebarRect();
+  FillRectC(dc, side, g_pal.strip);
+  LineC(dc, side.right - 1, side.top, side.right - 1, side.bottom,
+        g_pal.border, 1);
+  TextC(dc, TrW(L"Impostazioni"),
+        RECT{side.left + S(24), side.top + S(20), side.right - S(16),
+             side.top + S(52)},
+        g_pal.text, 20, FW_MEDIUM);
+  struct Nav { const wchar_t* label; const char* target; int icon; };
+  const Nav nav[] = {
+      {L"Tu e FraBrowser", "card-profiles", 0},
+      {L"Aspetto", "card-appearance", 1},
+      {L"Tema personalizzato", "card-theme", 2},
+      {L"Ricerca", "card-search", 3},
+      {L"All'avvio e download", "card-startup", 4},
+      {L"Prestazioni", "card-performance", 5},
+      {L"Privacy", "card-privacy", 6},
+      {L"Shields", "card-shields", 7},
+      {L"Informazioni", "card-about", 8},
+  };
+  int active = 0;
+  for (int i = 0; i < 9; ++i) {
+    const SetItem* item = FindSetItem(items, nav[i].target);
+    if (item && item->y - S(24) <= g_settingsScroll) active = i;
+  }
+  int y = side.top + S(72);
+  for (int i = 0; i < 9; ++i) {
+    RECT r{side.left + S(12), y, side.right - S(12), y + S(40)};
+    bool selected = i == active;
+    bool hover = HitHovered("settings-nav", i);
+    if (selected || hover)
+      RoundRectC(dc, r, S(20),
+                 selected ? (g_pal.light ? RGB(0xd3,0xe3,0xfd)
+                                         : RGB(0x3c,0x40,0x43))
+                          : g_pal.hover);
+    COLORREF c = selected ? g_pal.text : g_pal.muted;
+    RECT icon{r.left + S(14), r.top + S(10), r.left + S(34), r.bottom - S(10)};
+    switch (nav[i].icon) {
+      case 0: IconGlobe(dc, icon, c); break;
+      case 1: IconBookmark(dc, icon, c, false); break;
+      case 2: IconStar(dc, icon, c, false, 1); break;
+      case 3: IconSearch(dc, icon, c); break;
+      case 4: IconHome(dc, icon, c); break;
+      case 5: IconHistory(dc, icon, c); break;
+      case 6: IconLock(dc, icon, c); break;
+      case 7: IconShield(dc, icon, c); break;
+      default: IconGear(dc, icon, c); break;
+    }
+    TextC(dc, TrW(nav[i].label),
+          RECT{r.left + S(48), r.top, r.right - S(12), r.bottom}, c, 13,
+          selected ? FW_MEDIUM : FW_NORMAL);
+    AddHit(g_overlayHits, r, "settings-nav", i);
+    y += S(44);
+  }
 }
 void PaintSettings(HDC dc, RECT content) {
   struct FastPaintGuard {
@@ -4978,6 +5057,7 @@ void PaintSettings(HDC dc, RECT content) {
   g_settingsScroll =
       std::max(0, std::min(g_settingsScroll, std::max(0, totalH - viewH)));
   RECT col = SettingsColumn();
+  PaintSettingsSidebar(dc, content, items);
   // Solo righe visibili nel dirty rect (3.4.0). Prima: tutte le card
   // (con RoundRect anche fuori schermo per un if senza graffe) e
   // ombre a 4 strati a ogni repaint/scroll/hover.
@@ -5006,23 +5086,23 @@ void PaintSettings(HDC dc, RECT content) {
     RECT cardRect{col.left, offsetY + item.cardTop, col.right,
                   offsetY + item.cardBottom};
     if (RectsIntersect(cardRect, g_paintDirty))
-      RoundRectC(dc, cardRect, S(12), g_pal.card, g_pal.light ? g_pal.border : CLR_INVALID, 1);
+      RoundRectC(dc, cardRect, S(8), g_pal.card, g_pal.border, 1);
   }
   auto rowText = [&](RECT r, const std::wstring& label,
                      const std::wstring& desc, int rightPad = 230) {
     int right = r.right - S(rightPad);
-    TextC(dc, label, RECT{r.left + S(20), r.top + S(9), right, r.top + S(33)},
-          g_pal.text, 14);
+    TextC(dc, label, RECT{r.left + S(20), r.top + S(7), right, r.top + S(29)},
+          g_pal.text, 13);
     if (!desc.empty())
       TextC(dc, desc,
-            RECT{r.left + S(20), r.top + S(33), right, r.bottom - S(5)},
+            RECT{r.left + S(20), r.top + S(29), right, r.bottom - S(4)},
             g_pal.muted, 12, FW_NORMAL,
             DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
   };
   auto section = [&](RECT r, const std::wstring& title) {
-    TextC(dc, TrW(title), RECT{r.left + S(20), r.top + S(10), r.right - S(20),
+    TextC(dc, TrW(title), RECT{r.left + S(20), r.top, r.right - S(20),
                        r.bottom},
-          g_pal.accent, 13, FW_MEDIUM);
+          g_pal.text, 15, FW_MEDIUM);
   };
   auto sep = [&](RECT r) {
     LineC(dc, r.left + S(1), r.top, r.right - S(1), r.top,
@@ -5035,8 +5115,10 @@ void PaintSettings(HDC dc, RECT content) {
     if (!RectsIntersect(r, g_paintDirty)) continue;
     const std::string& id = item.id;
     if (id == "title") {
-      TextC(dc, L"Impostazioni", RECT{col.left, r.top, col.right, r.bottom},
-            g_pal.text, 22, FW_MEDIUM);
+      if (!SettingsHasSidebar())
+        TextC(dc, TrW(L"Impostazioni"),
+              RECT{col.left, r.top, col.right, r.bottom}, g_pal.text, 20,
+              FW_MEDIUM);
     } else if (id.rfind("card-", 0) == 0) {
       std::wstring title = id == "card-profiles" ? L"Profili e account"
                            : id == "card-theme" ? L"Tema personalizzato"
@@ -8180,8 +8262,8 @@ void OpenExtensionAction(size_t index) {
   }
   if (!item.popupPath.empty()) {
     ToolbarGeom tg = GetToolbarGeom();
-    RECT anchor{ClientRect(g_hwnd).right - S(48), S(84),
-                ClientRect(g_hwnd).right - S(16), S(90)};
+    RECT anchor{ClientRect(g_hwnd).right - S(48), ChromeTop()-S(6),
+                ClientRect(g_hwnd).right - S(16), ChromeTop()};
     for (size_t k = 0; k < tg.extIndices.size(); ++k)
       if (tg.extIndices[k] == index) anchor = tg.extIcons[k];
     ClosePanels();
@@ -8352,6 +8434,19 @@ void HandleHit(const Hit& hit, bool overlay) {
                  : hit.data == 2 ? g_modalConfirmEdit
                                  : g_modalNewPasswordEdit;
     FocusEditEnd(edit);
+  } else if (id == "settings-nav") {
+    const char* targets[] = {"card-profiles", "card-appearance",
+                             "card-theme", "card-search", "card-startup",
+                             "card-performance", "card-privacy",
+                             "card-shields", "card-about"};
+    if (hit.data >= 0 && hit.data < 9) {
+      int totalH = 0;
+      const std::vector<SetItem>& items = BuildSettingsLayout(totalH);
+      if (const SetItem* item = FindSetItem(items, targets[hit.data]))
+        ScrollSettingsTo(std::max(0, item->y - S(20)));
+      LayoutControls();
+      InvalidateSettings();
+    }
   } else if (id == "profile" || id == "profile-panel") {
     SetMenu(false);
     SetPanel(PanelKind::Profiles);
@@ -9599,8 +9694,7 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
       SetTextColor(dc, g_pal.text);
       COLORREF bg = g_pal.input;
       HWND ctrl = (HWND)lParam;
-      if (ctrl == g_ntSearchEdit)
-        bg = g_pal.light ? RGB(255, 255, 255) : g_pal.pill;
+      if (ctrl == g_ntSearchEdit) bg = NewTabSearchBg();
       SetBkColor(dc, bg);
       return (LRESULT)BrushC(bg);
     }
@@ -10082,10 +10176,10 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       POINT client = p;
       ScreenToClient(hwnd, &client);
       RECT c = ClientRect(hwnd);
-      if (client.y < S(42)) {
-        if (client.x >= c.right - S(46)) return HTCLOSE;
-        if (client.x >= c.right - S(92)) return HTMAXBUTTON;
-        if (client.x >= c.right - S(138)) return HTMINBUTTON;
+      if (client.y < TabStripH()) {
+        if (client.x >= c.right - CaptionButtonW()) return HTCLOSE;
+        if (client.x >= c.right - CaptionButtonW()*2) return HTMAXBUTTON;
+        if (client.x >= c.right - CaptionButtonW()*3) return HTMINBUTTON;
         // Rect schede gia' calcolati da paint/layout: niente
         // ricalcolo a ogni WM_NCHITTEST (mouse-move continuo).
         for (auto& t : g_uiTabs)
@@ -10096,7 +10190,7 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
           RECT c2 = ClientRect(hwnd);
           int left = std::min((int)std::lround(x) + S(2),
                               (int)c2.right - CaptionWidth() - S(36));
-          RECT ntb{left, S(10), left + S(28), S(38)};
+          RECT ntb{left, S(6), left + S(26), S(32)};
           if (RectContains(ntb, client)) return HTCLIENT;
         }
         return HTCAPTION;  // trascina la finestra dalla titlebar/schede
@@ -10302,7 +10396,7 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
     case WM_MOUSEWHEEL: {
       POINT p{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
       ScreenToClient(hwnd, &p);
-      if (p.y < S(42)) {
+      if (p.y < TabStripH()) {
         int delta = GET_WHEEL_DELTA_WPARAM(wParam);
         double total = S(16);
         for (auto& t : g_uiTabs) total += t.animW + S(2);
