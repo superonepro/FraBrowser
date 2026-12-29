@@ -1,4 +1,4 @@
-// FraBrowser 3.4.10 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.4.11 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -46,7 +46,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "update_zip.h"
 #include "shortcut_logic.h"
 
-const char* const kAppVersion = "3.4.10";
+const char* const kAppVersion = "3.4.11";
 
 namespace {
 
@@ -2602,7 +2602,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.10", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.11", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3046,7 +3046,7 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.4.10 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.4.11 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4460,7 +4460,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.4.10 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.4.11 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5637,7 +5637,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.4.10 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.4.11 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6032,7 +6032,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.10",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.11",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6187,7 +6187,7 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
   SetErrorDetail(L"creazione environment WebView2 fallita (" +
                  Utf8ToWide(where) + L", tentativo " +
                  std::to_wstring(g_envAttempt) + L"), HRESULT " + HrHex(hr));
-  // 3.4.10: un environment che non nasce NON significa runtime assente.
+  // 3.4.11: un environment che non nasce NON significa runtime assente.
   // Prima, dopo 3 tentativi, FraBrowser nascondeva la finestra e
   // avviava comunque l'installer Microsoft: ricerca bloccata, finestra
   // "chiusa" con avviso installazione, poi runtime gia presente e
@@ -6482,8 +6482,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.10.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.10.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.11.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.11.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

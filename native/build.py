@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.4.10 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.4.11 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -53,7 +53,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.4.10 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.4.11 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -62,8 +62,8 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
-Novita 3.4.10: bottoni Setup visibili davvero.
-- Fix paint genitore che copriva controlli (WS_CLIPCHILDREN), footer sopra separatore, redraw forzato bottoni.
+Novita 3.4.11: bottoni Setup custom sempre visibili.
+- Avanti/Indietro/Annulla/Sfoglia e checkbox disegnati dal parent (arancione/grigio, testo bianco), hit-test mouse e tastiera Tab/Invio/Spazio/Esc. Niente BUTTON nativi mimetizzati dal tema scuro.
 - Setup DPI-aware PerMonitorV2 (manifest + runtime): niente piu
   finestra sfocata/bitmap-stretch a scalatura Windows >100%, font
   Segoe UI e icona alta risoluzione ridisegnati al DPI reale,

@@ -1,4 +1,4 @@
-// FraBrowser Setup 3.4.10 - wizard moderno Win32, installazione per-utente.
+// FraBrowser Setup 3.4.11 - wizard moderno Win32, installazione per-utente.
 // Niente admin: default %LOCALAPPDATA%\Programs\FraBrowser.
 // Dati/cookie in %LOCALAPPDATA%\FraBrowser non vengono toccati in
 // installazione/aggiornamento; in disinstallazione si conservano di
@@ -8,6 +8,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <windowsx.h>
 #include <knownfolders.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -21,7 +22,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "setup_payload.h"  // generato da build.py: exe + LEGGIMI incorporati
 
 namespace {
-const wchar_t* kVersion = L"3.4.10";
+const wchar_t* kVersion = L"3.4.11";
 bool g_italian = true;
 const wchar_t* T(const wchar_t* it, const wchar_t* en) {
   return g_italian ? it : en;
@@ -285,10 +286,15 @@ enum {
   IDC_CANCEL,
   IDC_PROGRESS
 };
-HWND g_pathEdit = nullptr, g_browse = nullptr, g_chkStart = nullptr,
-     g_chkDesktop = nullptr, g_chkLaunch = nullptr, g_chkKeep = nullptr,
-     g_back = nullptr, g_next = nullptr, g_cancel = nullptr,
-     g_progressBar = nullptr;
+HWND g_pathEdit = nullptr, g_progressBar = nullptr;
+// Bottoni/checkbox CUSTOM disegnati dal parent: i BUTTON nativi con
+// WM_CTLCOLORBTN+brush sfondo risultavano mimetizzati/invisibili sul
+// tema scuro (screenshot 3.4.8-3.4.10). Niente piu' controlli BUTTON.
+struct CustomBtn { RECT r{}; bool visible=false; bool enabled=true; };
+CustomBtn g_bBrowse, g_bBack, g_bNext, g_bCancel;
+CustomBtn g_cStart, g_cDesktop, g_cLaunch, g_cKeep;
+int g_hover=-1, g_pressed=-1, g_focusBtn=IDC_NEXT;
+std::wstring NextLabel();
 
 
 void RecreateFonts() {
@@ -302,8 +308,7 @@ void RecreateFonts() {
   g_font = make(17, FW_NORMAL, L"Segoe UI Variable Text");
   g_fontBig = make(32, FW_SEMIBOLD, L"Segoe UI Variable Display");
   g_fontSmall = make(14, FW_NORMAL, L"Segoe UI Variable Text");
-  HWND ctrls[] = {g_pathEdit, g_browse, g_chkStart, g_chkDesktop,
-                  g_chkLaunch, g_chkKeep, g_back, g_next, g_cancel};
+  HWND ctrls[] = {g_pathEdit, g_progressBar};
   for (HWND c : ctrls)
     if (c) SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
   for (HFONT f : old) if (f) DeleteObject(f);
@@ -327,35 +332,23 @@ void ReloadIcons() {
 // Layout ancorato al client reale: footer sempre dentro la finestra,
 // a qualsiasi DPI/dimensione. Niente coordinate fisse fuori schermo.
 void LayoutControls() {
-  if (!g_hwnd || !g_next) return;
+  if (!g_hwnd) return;
   RECT c{}; GetClientRect(g_hwnd, &c);
-  int W = c.right, H = c.bottom, m = S(48);
-  int contentW = std::max(S(280), W - 2 * m);
-  int footerH = S(42), footerY = H - S(96) - footerH; // sopra separatore
-  int bw = S(118), gap = S(10);
-  int cancelX = W - m - S(96);
-  int nextX = cancelX - gap - bw;
-  int backX = nextX - gap - S(104);
-  auto move = [](HWND h, int x, int y, int w, int hh) {
-    if (h) SetWindowPos(h, HWND_TOP, x, y, w, hh, SWP_NOACTIVATE);
-  };
-  int browseW = S(116);
-  move(g_pathEdit, m, S(268), std::max(S(180), contentW - browseW - gap), S(38));
-  move(g_browse, m + contentW - browseW, S(268), browseW, S(38));
-  move(g_chkStart, m, S(322), contentW, S(30));
-  move(g_chkDesktop, m, S(358), contentW, S(30));
-  move(g_chkLaunch, m, g_page == kFinish ? S(252) : S(394), contentW, S(30));
-  move(g_chkKeep, m, S(252), contentW, S(30));
-  move(g_progressBar, m, S(258), contentW, S(24));
-  move(g_back, backX, footerY, S(104), footerH);
-  move(g_next, nextX, footerY, bw, footerH);
-  move(g_cancel, cancelX, footerY, S(96), footerH);
-  if (g_pathEdit) SendMessageW(g_pathEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
-                               MAKELPARAM(S(10), S(10)));
-  for (HWND c : {g_back, g_next, g_cancel}) if (c) {
-    BringWindowToTop(c);
-    RedrawWindow(c, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
-  }
+  int W=c.right,H=c.bottom,m=S(48),contentW=std::max(S(280),W-2*m);
+  int footerH=S(44),footerY=H-S(30)-footerH; // sopra separatore H-S(18)
+  int bw=S(128),gap=S(10),cancelX=W-m-S(104),nextX=cancelX-gap-bw,backX=nextX-gap-S(112);
+  int browseW=S(116);
+  if(g_pathEdit) SetWindowPos(g_pathEdit,HWND_TOP,m,S(268),std::max(S(180),contentW-browseW-gap),S(38),SWP_NOACTIVATE);
+  g_bBrowse.r={m+contentW-browseW,S(268),m+contentW,S(306)};
+  g_cStart.r={m,S(322),m+contentW,S(352)};
+  g_cDesktop.r={m,S(358),m+contentW,S(388)};
+  g_cLaunch.r={m,g_page==kFinish?S(252):S(394),m+contentW,(g_page==kFinish?S(252):S(394))+S(30)};
+  g_cKeep.r={m,S(252),m+contentW,S(282)};
+  if(g_progressBar) SetWindowPos(g_progressBar,HWND_TOP,m,S(258),contentW,S(24),SWP_NOACTIVATE);
+  g_bBack.r={backX,footerY,backX+S(112),footerY+footerH};
+  g_bNext.r={nextX,footerY,nextX+bw,footerY+footerH};
+  g_bCancel.r={cancelX,footerY,cancelX+S(104),footerY+footerH};
+  if(g_pathEdit) SendMessageW(g_pathEdit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(S(10),S(10)));
 }
 HWND MakeControl(const wchar_t* cls, const wchar_t* text, DWORD style, int x,
                  int y, int w, int h, int id) {
@@ -365,41 +358,19 @@ HWND MakeControl(const wchar_t* cls, const wchar_t* text, DWORD style, int x,
   SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
   return c;
 }
+std::wstring NextLabel(){
+ return g_page==kWelcome?T(L"Avanti",L"Next"):g_page==kOptions?T(L"Installa",L"Install"):g_page==kUninstall?T(L"Disinstalla",L"Uninstall"):g_page==kInstalling?T(L"Installazione…",L"Installing…"):T(L"Fine",L"Finish");
+}
 void ShowPage(Page page) {
-  g_page = page;
-  bool options = page == kOptions;
-  bool uninstall = page == kUninstall;
-  ShowWindow(g_pathEdit, options ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_browse, options ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_chkStart, options ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_chkDesktop, options ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_chkLaunch,
-             options || page == kFinish ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_chkKeep, uninstall ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_progressBar, page == kInstalling ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_back, page == kOptions ? SW_SHOW : SW_HIDE);
-  ShowWindow(g_cancel,
-             page == kFinish || page == kDone || page == kInstalling
-                 ? SW_HIDE
-                 : SW_SHOW);
-  EnableWindow(g_next, page != kInstalling);
-  SetWindowTextW(g_next,
-                 page == kWelcome
-                     ? T(L"Avanti", L"Next")
-                     : page == kOptions
-                           ? T(L"Installa", L"Install")
-                           : page == kUninstall
-                                 ? T(L"Disinstalla", L"Uninstall")
-                                 : page == kInstalling
-                                       ? T(L"Installazione…", L"Installing…")
-                                       : T(L"Fine", L"Finish"));
-  if (page == kFinish)
-    SendMessageW(g_chkLaunch, BM_SETCHECK,
-                 g_optLaunch ? BST_CHECKED : BST_UNCHECKED, 0);
-  LayoutControls();
-  SetFocus(g_next);
-  InvalidateRect(g_hwnd, nullptr, FALSE);
-  RedrawWindow(g_hwnd, nullptr, nullptr, RDW_ALLCHILDREN | RDW_INVALIDATE);
+  g_page=page; bool options=page==kOptions;
+  ShowWindow(g_pathEdit,options?SW_SHOW:SW_HIDE);
+  ShowWindow(g_progressBar,page==kInstalling?SW_SHOW:SW_HIDE);
+  g_bBrowse.visible=options; g_cStart.visible=options; g_cDesktop.visible=options;
+  g_cLaunch.visible=options||page==kFinish; g_cKeep.visible=page==kUninstall;
+  g_bBack.visible=options; g_bNext.visible=true;
+  g_bCancel.visible=!(page==kFinish||page==kDone||page==kInstalling);
+  g_bNext.enabled=page!=kInstalling; g_focusBtn=IDC_NEXT; g_hover=g_pressed=-1;
+  LayoutControls(); SetFocus(g_hwnd); InvalidateRect(g_hwnd,nullptr,FALSE);
 }
 std::wstring PathFromEdit() {
   wchar_t buf[32768] = {};
@@ -547,43 +518,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       g_pathEdit = MakeControl(L"EDIT", g_installDir.c_str(),
                                WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL, 48,
                                190, 520, 34, IDC_PATH);
-      g_browse = MakeControl(L"BUTTON", T(L"Sfoglia…", L"Browse…"),
-                             WS_VISIBLE | BS_PUSHBUTTON, 580, 190, 110, 34,
-                             IDC_BROWSE);
-      g_chkStart = MakeControl(
-          L"BUTTON",
-          T(L"Crea collegamento nel menu Start (FraBrowser, senza .exe)",
-            L"Create Start menu shortcut (FraBrowser, no .exe)"),
-          WS_VISIBLE | BS_AUTOCHECKBOX, 48, 246, 640, 28, IDC_START);
-      g_chkDesktop = MakeControl(
-          L"BUTTON", T(L"Crea collegamento sul Desktop",
-                       L"Create Desktop shortcut"),
-          WS_VISIBLE | BS_AUTOCHECKBOX, 48, 282, 640, 28, IDC_DESKTOP);
-      g_chkLaunch = MakeControl(
-          L"BUTTON", T(L"Avvia FraBrowser al termine",
-                       L"Launch FraBrowser when finished"),
-          WS_VISIBLE | BS_AUTOCHECKBOX, 48, 318, 640, 28, IDC_LAUNCH);
-      g_chkKeep = MakeControl(
-          L"BUTTON",
-          T(L"Conserva dati, cookie e impostazioni",
-            L"Keep data, cookies and settings"),
-          WS_VISIBLE | BS_AUTOCHECKBOX, 48, 250, 640, 28, IDC_KEEPDATA);
-      SendMessageW(g_chkStart, BM_SETCHECK, BST_CHECKED, 0);
-      SendMessageW(g_chkDesktop, BM_SETCHECK, BST_CHECKED, 0);
-      SendMessageW(g_chkLaunch, BM_SETCHECK, BST_CHECKED, 0);
-      SendMessageW(g_chkKeep, BM_SETCHECK, BST_CHECKED, 0);
       g_progressBar = MakeControl(PROGRESS_CLASSW, L"", WS_VISIBLE, 48, 250,
                                   642, 22, IDC_PROGRESS);
       SendMessageW(g_progressBar, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
-      g_back = MakeControl(L"BUTTON", T(L"Indietro", L"Back"),
-                           WS_VISIBLE | BS_PUSHBUTTON, 372, 470, 100, 38,
-                           IDC_BACK);
-      g_next = MakeControl(L"BUTTON", T(L"Avanti", L"Next"),
-                           WS_VISIBLE | BS_DEFPUSHBUTTON, 482, 470, 110, 38,
-                           IDC_NEXT);
-      g_cancel = MakeControl(L"BUTTON", T(L"Annulla", L"Cancel"),
-                             WS_VISIBLE | BS_PUSHBUTTON, 602, 470, 88, 38,
-                             IDC_CANCEL);
       ShowPage(g_uninstallMode ? kUninstall : kWelcome);
       return 0;
     }
@@ -676,11 +613,37 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                    g_fontSmall);
       {
         HBRUSH sep = CreateSolidBrush(RGB(0x2e, 0x31, 0x38));
-        RECT line{S(48), client.bottom - S(36), client.right - S(48),
-                  client.bottom - S(35)};
+        RECT line{S(48), client.bottom - S(18), client.right - S(48),
+                  client.bottom - S(17)};
         FillRect(dc, &line, sep);
         DeleteObject(sep);
       }
+      auto drawBtn=[&](const CustomBtn& b,int id,const std::wstring& label,bool primary){
+        if(!b.visible) return;
+        COLORREF fill=!b.enabled?RGB(0x55,0x55,0x55):primary?(g_pressed==id?RGB(0xc9,0x45,0x16):g_hover==id?RGB(0xff,0x6f,0x35):RGB(0xf4,0x5d,0x22)):(g_pressed==id?RGB(0x2b,0x2e,0x35):g_hover==id?RGB(0x45,0x49,0x52):RGB(0x35,0x38,0x40));
+        HBRUSH br=CreateSolidBrush(fill); HPEN pen=CreatePen(PS_SOLID,std::max(1,S(1)),g_focusBtn==id?RGB(0xff,0xff,0xff):RGB(0x5a,0x5e,0x66));
+        HGDIOBJ ob=SelectObject(dc,br),op=SelectObject(dc,pen);
+        RoundRect(dc,b.r.left,b.r.top,b.r.right,b.r.bottom,S(10),S(10));
+        SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(br);DeleteObject(pen);
+        DrawTextAt(dc,label.c_str(),b.r,RGB(0xff,0xff,0xff),g_font,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+      };
+      auto drawCheck=[&](const CustomBtn& b,int id,const wchar_t* label,bool checked){
+        if(!b.visible)return; RECT box{b.r.left,b.r.top+S(4),b.r.left+S(22),b.r.top+S(26)};
+        HBRUSH br=CreateSolidBrush(checked?RGB(0xf4,0x5d,0x22):RGB(0x24,0x26,0x2b));
+        HPEN pen=CreatePen(PS_SOLID,std::max(1,S(1)),g_focusBtn==id?RGB(0xff,0xff,0xff):RGB(0x8a,0x8f,0x98));
+        HGDIOBJ ob=SelectObject(dc,br),op=SelectObject(dc,pen); RoundRect(dc,box.left,box.top,box.right,box.bottom,S(5),S(5));
+        SelectObject(dc,ob);SelectObject(dc,op);DeleteObject(br);DeleteObject(pen);
+        if(checked) DrawTextAt(dc,L"✓",box,RGB(255,255,255),g_fontSmall,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+        DrawTextAt(dc,label,RECT{b.r.left+S(34),b.r.top,b.r.right,b.r.bottom},RGB(0xf1,0xf3,0xf4),g_font,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+      };
+      drawBtn(g_bBrowse,IDC_BROWSE,T(L"Sfoglia…",L"Browse…"),false);
+      drawCheck(g_cStart,IDC_START,T(L"Crea collegamento nel menu Start (FraBrowser, senza .exe)",L"Create Start menu shortcut (FraBrowser, no .exe)"),g_optStart);
+      drawCheck(g_cDesktop,IDC_DESKTOP,T(L"Crea collegamento sul Desktop",L"Create Desktop shortcut"),g_optDesktop);
+      drawCheck(g_cLaunch,IDC_LAUNCH,T(L"Avvia FraBrowser al termine",L"Launch FraBrowser when finished"),g_optLaunch);
+      drawCheck(g_cKeep,IDC_KEEPDATA,T(L"Conserva dati, cookie e impostazioni",L"Keep data, cookies and settings"),g_keepData);
+      drawBtn(g_bBack,IDC_BACK,T(L"Indietro",L"Back"),false);
+      drawBtn(g_bNext,IDC_NEXT,NextLabel(),true);
+      drawBtn(g_bCancel,IDC_CANCEL,T(L"Annulla",L"Cancel"),false);
       EndPaint(hwnd, &ps);
       return 0;
     }
@@ -705,6 +668,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       ReloadIcons();
       LayoutControls();
       InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+    case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: {
+      POINT pt{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+      struct Item{int id;CustomBtn* b;}; Item items[]={{IDC_BROWSE,&g_bBrowse},{IDC_START,&g_cStart},{IDC_DESKTOP,&g_cDesktop},{IDC_LAUNCH,&g_cLaunch},{IDC_KEEPDATA,&g_cKeep},{IDC_BACK,&g_bBack},{IDC_NEXT,&g_bNext},{IDC_CANCEL,&g_bCancel}};
+      int hit=-1; for(auto&it:items) if(it.b->visible&&it.b->enabled&&PtInRect(&it.b->r,pt)) hit=it.id;
+      if(msg==WM_MOUSEMOVE){ if(g_hover!=hit){g_hover=hit;InvalidateRect(hwnd,nullptr,FALSE);} TRACKMOUSEEVENT t{sizeof(t),TME_LEAVE,hwnd,0};TrackMouseEvent(&t); }
+      else if(msg==WM_LBUTTONDOWN){ if(hit!=-1){g_pressed=hit;g_focusBtn=hit;SetCapture(hwnd);SetFocus(hwnd);InvalidateRect(hwnd,nullptr,FALSE);} }
+      else { int was=g_pressed; g_pressed=-1; ReleaseCapture(); InvalidateRect(hwnd,nullptr,FALSE);
+        if(was!=-1&&was==hit){ if(was==IDC_START)g_optStart=!g_optStart; else if(was==IDC_DESKTOP)g_optDesktop=!g_optDesktop; else if(was==IDC_LAUNCH)g_optLaunch=!g_optLaunch; else if(was==IDC_KEEPDATA)g_keepData=!g_keepData; else SendMessageW(hwnd,WM_COMMAND,was,0); InvalidateRect(hwnd,nullptr,FALSE);} }
+      return 0;
+    }
+    case WM_MOUSELEAVE: g_hover=-1; InvalidateRect(hwnd,nullptr,FALSE); return 0;
+    case WM_KEYDOWN: {
+      int ids[]={IDC_BROWSE,IDC_START,IDC_DESKTOP,IDC_LAUNCH,IDC_KEEPDATA,IDC_BACK,IDC_NEXT,IDC_CANCEL};
+      auto visible=[&](int id){return id==IDC_BROWSE?g_bBrowse.visible:id==IDC_START?g_cStart.visible:id==IDC_DESKTOP?g_cDesktop.visible:id==IDC_LAUNCH?g_cLaunch.visible:id==IDC_KEEPDATA?g_cKeep.visible:id==IDC_BACK?g_bBack.visible:id==IDC_NEXT?g_bNext.visible&&g_bNext.enabled:g_bCancel.visible;};
+      if(wp==VK_TAB){ int cur=0; for(int i=0;i<8;i++)if(ids[i]==g_focusBtn)cur=i; for(int k=1;k<=8;k++){int id=ids[(cur+(GetKeyState(VK_SHIFT)&0x8000?8-k:k))%8]; if(visible(id)){g_focusBtn=id;break;}} InvalidateRect(hwnd,nullptr,FALSE); return 0;}
+      if(wp==VK_ESCAPE&&g_bCancel.visible){DestroyWindow(hwnd);return 0;}
+      if(wp==VK_RETURN||wp==VK_SPACE){int id=(wp==VK_RETURN&&g_focusBtn==IDC_PATH)?IDC_NEXT:g_focusBtn; if(id==IDC_START)g_optStart=!g_optStart; else if(id==IDC_DESKTOP)g_optDesktop=!g_optDesktop; else if(id==IDC_LAUNCH)g_optLaunch=!g_optLaunch; else if(id==IDC_KEEPDATA)g_keepData=!g_keepData; else if(visible(id))SendMessageW(hwnd,WM_COMMAND,id,0); InvalidateRect(hwnd,nullptr,FALSE); return 0;}
       return 0;
     }
     case WM_COMMAND: {
@@ -732,12 +714,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           ShowPage(kOptions);
         } else if (g_page == kOptions) {
           g_installDir = PathFromEdit();
-          g_optStart =
-              SendMessageW(g_chkStart, BM_GETCHECK, 0, 0) == BST_CHECKED;
-          g_optDesktop =
-              SendMessageW(g_chkDesktop, BM_GETCHECK, 0, 0) == BST_CHECKED;
-          g_optLaunch =
-              SendMessageW(g_chkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
           if (g_installDir.empty()) {
             MessageBoxW(hwnd,
                         T(L"Scegli una cartella valida.",
@@ -747,15 +724,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             StartInstallThread();
           }
         } else if (g_page == kUninstall) {
-          g_keepData =
-              SendMessageW(g_chkKeep, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
           std::wstring error;
           g_success = DoUninstall(error);
           g_status = error;
           ShowPage(kDone);
         } else if (g_page == kFinish) {
-          bool launch =
-              SendMessageW(g_chkLaunch, BM_GETCHECK, 0, 0) == BST_CHECKED;
+          bool launch = g_optLaunch;
           if (g_success && launch && !g_wasRunning) LaunchInstalled();
           DestroyWindow(hwnd);
         } else if (g_page == kDone) {
