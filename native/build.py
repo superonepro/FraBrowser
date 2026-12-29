@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 2.1.0 nativo WebView2: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.4.5 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -22,8 +22,6 @@ def main():
     total = {}
     for name, path in [
         ('kLoaderDll', os.path.join(ROOT, 'webview2/sdk/build/native/x64/WebView2Loader.dll')),
-        ('kIndexHtml', os.path.join(NATIVE, 'ui/index.html')),
-        ('kNewtabHtml', os.path.join(NATIVE, 'ui/newtab.html')),
         ('kShieldsJs', os.path.join(NATIVE, 'shields.js')),
         ('kBootstrapperExe', os.path.join(NATIVE, 'assets/MicrosoftEdgeWebview2Setup.exe')),
     ]:
@@ -44,7 +42,7 @@ def main():
            os.path.join(NATIVE, 'main.cpp'),
            os.path.join(NATIVE, 'frabrowser.rc'),
            '-o', exe,
-           '-lole32', '-lshell32', '-luser32', '-ladvapi32', '-lwinhttp', '-lgdi32', '-lcomctl32',
+           '-lole32', '-lshell32', '-luser32', '-ladvapi32', '-lwinhttp', '-lgdi32', '-lcomctl32', '-lcomdlg32', '-lgdiplus', '-ldwmapi', '-lshlwapi', '-lmsimg32', '-luxtheme', '-lbcrypt',
            '-mwindows', '-static-libgcc', '-static-libstdc++', '-s']
     print(' '.join(cmd))
     r = subprocess.run(cmd, cwd=NATIVE, capture_output=True, text=True)
@@ -55,59 +53,143 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = """FraBrowser 2.1.0 (WebView2)
+    leggimi = r"""FraBrowser 3.4.5 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
    Edge/WebView2 gia presente in Windows 11; se manca, FraBrowser lo
-   scarica e lo installa da solo al primo avvio, con una finestra di
-   progresso: serve solo la connessione).
+   scarica e lo installa da solo alla prima pagina web).
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
+   Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
-Novita 2.1.0: aggiornamenti integrati da GitHub. In Impostazioni >
-Informazioni e aggiornamenti puoi controllare, scaricare e installare
-le nuove versioni senza scaricare zip a mano: FraBrowser controlla le
-release pubbliche github.com/superonepro/FraBrowser, scarica
-FraBrowser-Windows.zip, sostituisce l'exe in sicurezza (backup .old
-rimosso al riavvio successivo) e si riavvia da solo. Controllo
-automatico all'avvio opzionale e disattivabile; non installa mai
-senza la tua conferma.
-Novita 2.0.4: corretto contenuto schede invisibile (navigazione ok ma
-pagina non mostrata, Nuova scheda compresa): UI e ogni scheda hanno ora
-un contenitore HWND separato, con z-order esplicito del contenuto attivo
-sopra la UI, bounds sotto la toolbar con fallback e log eventi
-scheda/bridge in %LOCALAPPDATA%\\FraBrowser\\log.txt.
-Novita 2.0.3: corretto avvio WebView2 che falliva con E_INVALIDARG
-(0x80070057) anche con runtime presente: l'environment ora si crea
-nella forma semplice documentata, senza opzioni COM fatte a mano.
-Novita 2.0.2: avvio WebView2 robusto. FraBrowser prova prima a creare
-davvero l'environment (niente piu gate sul solo rilevamento versione),
-con retry su cartella dati alternativa; se serve installa il runtime con
-bootstrapper silent, poi visibile, poi con richiesta amministratore.
-Se qualcosa fallisce, l'errore mostra codice e percorso del log:
-%LOCALAPPDATA%\\FraBrowser\\log.txt (mandalo a Muse per la diagnosi).
-Novita 2.0.1: installazione automatica del runtime WebView2 se manca.
-Novita 2.0.0: riscritto senza Electron, sul motore WebView2 di sistema.
-Molto piu leggero: con una Nuova scheda dovrebbe stare indicativamente
-sui 60-100 MB di RAM invece dei ~166 MB della versione Electron.
-Dati, cronologia, preferiti e impostazioni della versione precedente
-vengono importati automaticamente al primo avvio.
-
-Tutte le funzioni restano: schede con animazioni, barra indirizzi con
-ricerca, cronologia, preferiti, Nuova scheda con saluto e scorciatoie
-personalizzabili, Impostazioni (tema, zoom, motore di ricerca, avvio,
-homepage, download, privacy, prestazioni) e Shields adblocker stile
-Brave con liste EasyList/EasyPrivacy, contatori, whitelist, cosmetic
-filtering, fingerprinting base, upgrade HTTPS e blocco invio cookie di
-terze parti. Scarto schede inattive dopo 5 minuti (Risparmio memoria).
-
-Scorciatoie: Ctrl+T nuova scheda, Ctrl+W chiudi, Ctrl+L barra indirizzi,
-Ctrl+R ricarica, Ctrl+D preferito.
-
-Nota onesta: non e uBlock Origin completo (niente scriptlet avanzati).
-I cookie di terze parti non vengono inviati ai siti esterni; WebView2
-non permette di rimuovere l'header Set-Cookie dalle risposte, quindi un
-tracker potrebbe ancora salvarne uno, ma non lo ricevera indietro.
+Novita 3.4.5: testo barre normale e visibile.
+- Barra indirizzi sopra e ricerca centrale Nuova scheda: font
+  Segoe UI 15px dedicato, striscia EDIT centrata e generosa,
+  niente EM_SETRECTNP (nella 3.4.4 il testo poteva risultare
+  microscopico in alto a sinistra). Posizione reale del campo
+  verificata e riparata a ogni layout/focus; click su tutta la
+  pillola, focus, digitazione e Invio invariati.
+Novita 3.4.4: testo barre centrato davvero.
+- Barra indirizzi sopra e ricerca centrale Nuova scheda: testo,
+  caret e placeholder centrati verticalmente e visibili. La 3.4.3
+  usava EM_SETRECTNP, che su Windows reale non centra un EDIT
+  single-line: testo talmente in alto da non vedersi. Ora EDIT alto
+  una riga centrato nella pillola, click su tutta la pillola via
+  hit genitore, focus/Invio invariati.
+Novita 3.4.3: barre di ricerca funzionanti.
+- Barra indirizzi sopra e ricerca centrale Nuova scheda: click su
+  tutta la pillola, focus verificato con retry, digitazione e Invio
+  per cercare/navigare. Prima l'EDIT era una striscia centrale e il
+  click poteva cadere sul genitore; focus verificato con retry.
+- Hit ricerca Nuova scheda deterministico dalla geometria, niente
+  focus alla cornice prima del campo (WebView2 poteva rubarlo).
+- Centratura, profili, tema, account, RAM, velocita e cookie/login
+  invariati.
+Novita 3.4.2: niente rettangolo fantasma sotto il menu.
+- Il tick finale dell'animazione di apertura ora espone e ridipinge
+  tutta l'area del menu (prima bordo/ombra/fondo potevano restare
+  tagliati con i pixel vecchi sotto, es. bagliore Nuova scheda).
+- Regione overlay e invalidazioni con margine pieno per l'ombra
+  (menu/pannelli/toast/Personalizza), aree appena esposte
+  invalidate subito al cambio regione.
+- Profili, tema personalizzato, account locale, RAM, velocita e
+  cookie/login invariati.
+Novita 3.4.1: pannelli mai sovrapposti.
+- Un solo pannello alla volta: aprire menu/Estensioni/Shields chiude
+  subito gli altri, cambio diretto con repaint completo del pannello
+  (prima Shields ed Estensioni potevano restare disegnati insieme,
+  con testo tagliato). Controlli nativi del pannello precedente
+  (combo Shields, campi Estensioni) nascosti in sincrono.
+- Campi di testo piu leggibili (sfondo non quasi nero, placeholder
+  ridisegnato alla comparsa), clip liste corretto.
+- Profili, tema personalizzato, account locale, RAM, velocita e
+  cookie/login invariati.
+Novita 3.4.0: profili, tema personalizzato, account locale.
+- Testo/caret/placeholder centrati verticalmente in tutti i campi:
+  ricerca Nuova scheda, barra indirizzi, estensioni, Impostazioni,
+  Trova in pagina e finestre modali.
+- Impostazioni ottimizzate: niente ombre costose, layout in cache,
+  repaint solo area sporca/colonna e controlli posizionati in batch.
+- Piu profili nominati con avatar/colore (pulsante profilo o
+  Ctrl+Shift+M): crea, cambia, modifica ed elimina. Cookie/login,
+  cronologia, preferiti, sessione, impostazioni, tema, Shields,
+  scorciatoie ed estensioni separati per profilo. Il profilo
+  principale esistente e i suoi cookie/login vengono migrati senza
+  spostare la cartella WebView2; un eventuale Profilo 2 diventa un
+  profilo vero.
+- Tema personalizzato per profilo: preset, colori sfondo/superficie/
+  testo/accento, colori e sfondo Nuova scheda (gradiente, tinta
+  unita, bagliori, punti, minimo), raggi angoli, densita e anteprima
+  live in Impostazioni.
+- Account locale FraBrowser per profilo: nome utente/password con
+  hash PBKDF2-HMAC-SHA256 salato (600.000 iterazioni), blocco/sblocco
+  profilo, cambio password e codice di recupero mostrato una volta
+  (salvato solo come hash). Onesto: nessun server cloud, quindi
+  niente recupero via email; senza password e codice l'account
+  locale non si recupera da FraBrowser. Il blocco non cifra i file
+  WebView2 sul disco.
+- Export/import profilo JSON: dati e tema, senza cookie/login e
+  senza hash password/codice. L'export completo dei dati include
+  invece gli hash degli account locali: conservalo in privato.
+- Estensioni: installazione anche da Nuova scheda/Impostazioni senza
+  pagina web aperta, feedback sempre visibile per preparazione,
+  download, successo ed errore, log dettagliato. Toast OK sempre
+  cliccabile e sopra Personalizza, senza flicker dietro.
+Novita 3.3.1: UI moderna pulita, niente blob.
+- Corretta la 3.3.0: GDI+ non si avviava (SuppressBackgroundThread
+  senza hook), quindi alpha ignorata = ombre blob neri enormi e
+  ellissi assenti (logo globo ridotto a due linee). Ora startup
+  GDI+ corretto e verificato, ombre sottili stile Chrome, logo
+  globo completo, icone proporzionate (ricerca Nuova scheda
+  leggibile), fallback GDI mai nero pieno e icone mai vuote.
+- Anti-aliasing, tema scuro neutro non blu, RAM, velocita',
+  funzioni, cookie/login, lingua ed estensioni invariati.
+Novita 3.2.1: ricerca estensioni nel pannello.
+- Menu > Estensioni: campo Cerca nel Chrome Web Store con risultati
+  (icona, nome, descrizione, valutazione e utenti quando la pagina
+  ufficiale li espone), tocca un risultato per installarlo con la
+  conferma permessi 3.2.0, pulsante Pagina per la scheda store e
+  schede Risultati/Installate. Google non offre un'API pubblica di
+  ricerca: FraBrowser legge la pagina di ricerca ufficiale; se il
+  formato cambia, lo dice e offre Apri ricerca nel Web Store.
+Novita 3.2.0: estensioni dal Chrome Web Store.
+- Menu > Estensioni: incolla il link di una pagina del Chrome Web
+  Store o l'ID (32 caratteri) e premi Installa; su una pagina del
+  Web Store compare anche "Installa da questa pagina". FraBrowser
+  scarica il CRX ufficiale da Google (solo HTTPS), verifica ID e
+  manifest, mostra permessi e accesso ai siti e installa solo dopo
+  la tua conferma. Aggiorna/Rimuovi/Attiva/Disattiva dal pannello;
+  restano anche le cartelle con manifest.json.
+- Serve attivare le estensioni in Impostazioni e riavviare. Dalla
+  3.4.0 non serve piu una pagina web aperta per installare. Limiti onesti: niente aggiornamenti automatici
+  (premi Aggiorna), il pulsante/popup dell'estensione puo' non avere
+  un punto di accesso in FraBrowser/WebView2, non tutte le API
+  Chrome sono supportate e alcune estensioni possono non funzionare.
+Novita 3.1.2: dropdown Impostazioni funzionanti.
+- Lingua, Tema, Colore accento, Zoom, Motore di ricerca, DNS sicuro
+  e modalita Shields: la lista si apre, la scelta si applica subito
+  e resta salvata. Prima l'altezza combo includeva la lista e la
+  lista nasceva alta circa zero.
+Novita 3.1.1: cambio lingua, inglese di default.
+- Impostazioni > Aspetto > Lingua: English (default nuovi utenti),
+  Italiano, Espanol, Francais, Deutsch, Portugues. Scelta salvata,
+  interfaccia tradotta subito; chi aggiorna dalla 3.1.0 resta in
+  italiano finche non cambia (dati e cookie intatti).
+Novita 3.1.0: un botto di funzioni.
+- Schede: duplica, chiudi altre/a destra, riapri chiusa (Ctrl+Shift+T),
+  fissa, silenzia, gruppi a colori, split view, incognito (Ctrl+Shift+N),
+  menu tasto destro sulla scheda.
+- Pagina: trova (Ctrl+F), stampa (Ctrl+P), salva PDF (Ctrl+S), salva HTML,
+  screenshot, modalita lettura, traduci, video PiP, copia indirizzo, sorgente.
+- Gestore download (Ctrl+J) con pausa/riprendi/annulla/apri.
+- Barra dei preferiti (Ctrl+Shift+B), temi accento, forza tema scuro siti.
+- Motore di ricerca personalizzato, DNS sicuro (Cloudflare/Google/Quad9),
+  prevenzione tracciamento avanzata, autofill e salvataggio password.
+- Estensioni da cartella con manifest.json (attiva in Impostazioni,
+  riavvio richiesto). Dal 3.2.1 anche Chrome Web Store.
+- Esporta/importa dati per sincronizzare senza account.
+- Scorciatoie: Ctrl+Tab, Ctrl+1..8, Ctrl+J/H/F/P/S, F11, F12.
+Cookie/login, updater, RAM e velocita UI come 3.0.7.
 """
     with open(os.path.join(DIST, 'LEGGIMI.txt'), 'w') as f:
         f.write(leggimi)

@@ -1,7 +1,8 @@
-// FraBrowser 2.1.0 - backend nativo Win32 + WebView2 (un solo file).
-// UI principale: controller WebView2 a tutto schermo su
-// https://frabrowser.local/index.html ; le schede sono controller figli
-// posizionati sotto la toolbar secondo il layout inviato dalla UI.
+// FraBrowser 3.4.5 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
+// l'environment nasce alla prima navigazione web (o all'avvio se la
+// scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
+// e l'interfaccia e' gia' visibile prima del motore.
 // WebView2Loader.dll non e' linkata: viene estratta da embedded.h in
 // %LOCALAPPDATA%\FraBrowser e caricata dinamicamente.
 // zig ignora -mwindows: subsystem GUI (niente finestra console) via .drectve.
@@ -15,6 +16,10 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include <shellapi.h>
 #include <winhttp.h>
 #include <commctrl.h>
+#include <commdlg.h>
+#include <windowsx.h>
+#include <gdiplus.h>
+#include <bcrypt.h>
 #include "WebView2.h"
 
 #include <algorithm>
@@ -23,6 +28,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <memory>
@@ -34,12 +40,12 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include <utility>
 #include <vector>
 
-// Array incorporati generati in embedded.h (loader, UI, template Shields):
-// kLoaderDll/kIndexHtml/kNewtabHtml/kShieldsJs + relative Size.
+// Array incorporati generati in embedded.h (loader, template Shields,
+// bootstrapper runtime): kLoaderDll/kShieldsJs/kBootstrapperExe.
 #include "embedded.h"
 #include "update_zip.h"
 
-const char* const kAppVersion = "2.1.0";
+const char* const kAppVersion = "3.4.5";
 
 namespace {
 
@@ -187,7 +193,37 @@ FB_HANDLER(AcceleratorHandler, ICoreWebView2AcceleratorKeyPressedEventHandler,
            ICoreWebView2Controller*, ICoreWebView2AcceleratorKeyPressedEventArgs*);
 FB_HANDLER(AddScriptHandler, ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler,
            HRESULT, LPCWSTR);
+FB_HANDLER(TrySuspendHandler, ICoreWebView2TrySuspendCompletedHandler,
+           HRESULT, BOOL);
+FB_HANDLER(PrintToPdfHandler, ICoreWebView2PrintToPdfCompletedHandler,
+           HRESULT, BOOL);
+FB_HANDLER(ExecuteScriptHandler, ICoreWebView2ExecuteScriptCompletedHandler,
+           HRESULT, LPCWSTR);
+FB_HANDLER(DownloadBytesHandler, ICoreWebView2BytesReceivedChangedEventHandler,
+           ICoreWebView2DownloadOperation*, IUnknown*);
+FB_HANDLER(DownloadStateHandler, ICoreWebView2StateChangedEventHandler,
+           ICoreWebView2DownloadOperation*, IUnknown*);
+FB_HANDLER(FindCountHandler, ICoreWebView2FindMatchCountChangedEventHandler,
+           ICoreWebView2Find*, IUnknown*);
+FB_HANDLER(FindIndexHandler, ICoreWebView2FindActiveMatchIndexChangedEventHandler,
+           ICoreWebView2Find*, IUnknown*);
+FB_HANDLER(ExtensionAddHandler, ICoreWebView2ProfileAddBrowserExtensionCompletedHandler,
+           HRESULT, ICoreWebView2BrowserExtension*);
+FB_HANDLER(ExtensionListHandler, ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler,
+           HRESULT, ICoreWebView2BrowserExtensionList*);
 #undef FB_HANDLER
+#define FB_HANDLER1(Name, Iface) \
+  struct Name : HandlerBase<Iface, &IID_##Iface> { \
+    std::function<HRESULT(HRESULT)> fn; \
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr) override { \
+      return fn ? fn(hr) : S_OK; \
+    } \
+  }
+FB_HANDLER1(CapturePreviewHandler, ICoreWebView2CapturePreviewCompletedHandler);
+FB_HANDLER1(FindStartHandler, ICoreWebView2FindStartCompletedHandler);
+FB_HANDLER1(ExtensionEnableHandler, ICoreWebView2BrowserExtensionEnableCompletedHandler);
+FB_HANDLER1(ExtensionRemoveHandler, ICoreWebView2BrowserExtensionRemoveCompletedHandler);
+#undef FB_HANDLER1
 
 struct ClearDataHandler
     : HandlerBase<ICoreWebView2ClearBrowsingDataCompletedHandler,
@@ -205,6 +241,12 @@ H* MakeHandler(F&& f) {
   H* h = new H();
   h->deleter = [](void* p) { delete static_cast<H*>(p); };
   h->fn = std::forward<F>(f);
+  return h;
+}
+template <class H>
+H* MakeHandler() {
+  H* h = new H();
+  h->deleter = [](void* p) { delete static_cast<H*>(p); };
   return h;
 }
 template <class H>
@@ -505,8 +547,31 @@ std::wstring KnownFolder(const KNOWNFOLDERID& id) {
   }
   return std::wstring();
 }
+// Percorso esteso Windows per file con percorso lungo (>240 caratteri,
+// es. file profondi dentro un'estensione Web Store).
+std::wstring LongPathW(const std::wstring& path) {
+  if (path.size() < 240 || path.rfind(L"\\\\?\\", 0) == 0) return path;
+  if (path.size() > 2 && path[1] == L':') return L"\\\\?\\" + path;
+  return path;
+}
 bool EnsureDir(const std::wstring& path) {
   if (path.empty()) return false;
+  if (path.size() >= 240 && path.size() > 2 && path[1] == L':') {
+    // Segmento per segmento con prefisso esteso: la ricorsione normale
+    // si fermerebbe oltre MAX_PATH.
+    size_t pos = 3;
+    while (pos <= path.size()) {
+      size_t next = path.find(L'\\', pos);
+      std::wstring part = path.substr(
+          0, next == std::wstring::npos ? path.size() : next);
+      if (!CreateDirectoryW(LongPathW(part).c_str(), nullptr) &&
+          GetLastError() != ERROR_ALREADY_EXISTS)
+        return false;
+      if (next == std::wstring::npos) break;
+      pos = next + 1;
+    }
+    return true;
+  }
   if (CreateDirectoryW(path.c_str(), nullptr)) return true;
   if (GetLastError() == ERROR_ALREADY_EXISTS) return true;
   size_t pos = path.find_last_of(L"\\/");
@@ -516,16 +581,16 @@ bool EnsureDir(const std::wstring& path) {
          GetLastError() == ERROR_ALREADY_EXISTS;
 }
 bool FileExists(const std::wstring& path) {
-  DWORD a = GetFileAttributesW(path.c_str());
+  DWORD a = GetFileAttributesW(LongPathW(path).c_str());
   return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 int64_t FileSizeOf(const std::wstring& path) {
   WIN32_FILE_ATTRIBUTE_DATA d;
-  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return -1;
+  if (!GetFileAttributesExW(LongPathW(path).c_str(), GetFileExInfoStandard, &d)) return -1;
   return (int64_t)(((uint64_t)d.nFileSizeHigh << 32) | d.nFileSizeLow);
 }
 bool ReadFileBytes(const std::wstring& path, std::string& out) {
-  HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+  HANDLE h = CreateFileW(LongPathW(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) return false;
   out.clear();
@@ -543,7 +608,7 @@ bool ReadFileBytes(const std::wstring& path, std::string& out) {
 bool WriteFileBytes(const std::wstring& path, const void* data, size_t size) {
   size_t pos = path.find_last_of(L"\\/");
   if (pos != std::wstring::npos) EnsureDir(path.substr(0, pos));
-  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+  HANDLE h = CreateFileW(LongPathW(path).c_str(), GENERIC_WRITE, 0, nullptr,
                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) return false;
   const unsigned char* p = (const unsigned char*)data;
@@ -573,6 +638,11 @@ bool WriteFileAtomic(const std::wstring& path, const std::string& content) {
 
 // -------------------------------------------------------------------- stato
 struct Settings {
+  std::string searchEngine = "google";
+  std::string homepage;
+  std::string startup = "newtab";  // newtab/session/homepage
+  std::string theme = "dark";      // dark/light/system
+  int zoom = 100;
   bool adblock = true;
   bool cosmetic = true;
   bool aggressive = false;  // shieldsMode == "aggressive"
@@ -580,28 +650,96 @@ struct Settings {
   bool httpsUpgrade = true;
   bool blockThirdPartyCookies = true;
   bool hardwareAcceleration = true;
+  bool lightMode = true;  // GPU software di default (meno RAM)
+  bool memorySaver = true;
   bool autoUpdateCheck = true;
+  bool bookmarksBar = false;
+  std::string customSearch;  // template con %s
+  std::string secureDns = "off";  // off/cloudflare/google/quad9
+  bool autofill = false;
+  bool passwordSave = false;
+  bool extensions = false;
+  std::string accent = "orange";  // preset oppure custom
+  bool forceDark = false;
+  bool trackingPrevention = true;
+  std::string language = "en";  // en/it/es/fr/de/pt (default inglese)
+  // Tema personalizzato per profilo (3.4.0). I colori sono #RRGGBB;
+  // customTheme=false conserva esattamente palette 3.3.1.
+  bool customTheme = false;
+  std::string customBg = "#17181c";
+  std::string customSurface = "#24262b";
+  std::string customText = "#f1f3f4";
+  std::string customAccent = "#f45d22";
+  std::string customNtBg1 = "#24262b";
+  std::string customNtBg2 = "#111216";
+  std::string newTabBg = "gradient";  // gradient/solid/glow/dots/minimal
+  int cornerRadius = 16;              // 0..28, scala i raggi UI
+  std::string density = "comfortable";  // compact/comfortable/spacious
   std::vector<std::string> whitelist;
 };
 
 HWND g_hwnd = nullptr;
-HWND g_uiContainer = nullptr;  // contenitore HWND della UI principale
 ComPtr<ICoreWebView2Environment> g_env;
-ComPtr<ICoreWebView2Controller> g_uiCtrl;
-ComPtr<ICoreWebView2> g_ui;
-bool g_uiReady = false;  // la UI ha inviato {type:'ready'}
-std::vector<std::wstring> g_uiQueue;  // messaggi in attesa del ready
 
 std::wstring g_baseDir;    // %LOCALAPPDATA%\FraBrowser
-std::wstring g_uiDir;      // ...\ui
+std::wstring g_profileDir; // ...\WebView2 (profilo stabile, cookie/login)
 std::wstring g_dataFile;   // ...\frabrowser-data.json
+HANDLE g_instanceMutex = nullptr;  // un solo processo sul profilo
 std::wstring g_listCache;  // ...\frabrowser-adblock-lists.json
 std::wstring g_downloadDir;
 std::string g_webview2Version;
 
 Settings g_settings;
 int64_t g_adblockTotal = 0;
-std::unordered_set<std::string> g_blockedDomains;
+// Profilo WebView2 attivo ("" = principale storico). La UI lo aggiorna
+// a ogni cambio profilo: estensioni/cancellazione dati senza scheda web
+// devono colpire il profilo attivo, mai per sbaglio il principale.
+std::string g_activeWebProfile;
+// Liste Shields compatte (3.0.2): ~103k domini in un unico blob ordinato
+// + offset, invece di unordered_set<string> con una allocazione per
+// dominio (decine di MB e frammentazione nel processo nativo).
+struct DomainStore {
+  std::string blob;
+  std::vector<uint32_t> offsets;
+  size_t size() const { return offsets.size(); }
+  bool empty() const { return offsets.empty(); }
+  std::string_view At(size_t i) const {
+    size_t begin = offsets[i];
+    size_t end = (i + 1 < offsets.size() ? offsets[i + 1] - 1 : blob.size());
+    return std::string_view(blob.data() + begin, end - begin);
+  }
+  bool Contains(std::string_view needle) const {
+    size_t lo = 0, hi = offsets.size();
+    while (lo < hi) {
+      size_t mid = lo + (hi - lo) / 2;
+      int cmp = At(mid).compare(needle);
+      if (cmp == 0) return true;
+      if (cmp < 0) lo = mid + 1; else hi = mid;
+    }
+    return false;
+  }
+  static DomainStore Build(std::vector<std::string>&& domains) {
+    std::sort(domains.begin(), domains.end());
+    domains.erase(std::unique(domains.begin(), domains.end()), domains.end());
+    DomainStore out;
+    size_t total = 0;
+    for (const std::string& d : domains) total += d.size() + 1;
+    out.blob.reserve(total);
+    out.offsets.reserve(domains.size());
+    for (const std::string& d : domains) {
+      out.offsets.push_back((uint32_t)out.blob.size());
+      out.blob += d;
+      out.blob.push_back('\0');
+    }
+    if (!out.blob.empty()) out.blob.pop_back();
+    return out;
+  }
+  static DomainStore BuildFromSet(const std::unordered_set<std::string>& set) {
+    std::vector<std::string> domains(set.begin(), set.end());
+    return Build(std::move(domains));
+  }
+};
+DomainStore g_blockedDomains;
 struct ListInfo {
   int64_t count = 0;
   int64_t updated = 0;  // ms epoch, 0 = mai
@@ -610,9 +748,43 @@ struct ListInfo {
 std::atomic<bool> g_updatingLists{false};
 std::unordered_map<std::string, ULONGLONG> g_upgradedRecently;  // anti-loop
 
-double g_layoutTop = 0;    // px CSS della toolbar
-double g_layoutPanel = 0;  // px CSS del pannello laterale
+bool g_osFullscreen = false;
+WINDOWPLACEMENT g_savedPlacement{};
+LONG_PTR g_savedStyle = 0;
+LONG_PTR g_savedExStyle = 0;
+bool g_savedPlacementValid = false;
+bool g_envRequested = false;  // environment chiesto (prima pagina web)
+bool g_envReady = false;
+int64_t g_perfStartQpc = 0;   // misura avvio (log diagnostico)
 int64_t g_activeTabId = 0;
+
+// API UI nativa (native_ui.inc, inclusa piu' sotto nello stesso TU).
+void NativeDispatch(const Json& msg);
+void NativeShortcut(const char* action);
+void NativeBlocked(int64_t tabId, int64_t count, int64_t total);
+void NativeEnvironmentReady();
+void NativeLayoutOverlay();
+bool NativeIsFullscreen();
+void NativeSetFullscreenFlag(bool fs);
+int NativeChromeHeightPx();
+int NativeFrameInsetPx();
+void NativeLoadData();
+void NativeCreateControls();
+void NativeStartBrowser();
+void NativeBeforeDestroy();
+void NativeOnTimer(UINT_PTR id);
+void NativeThemeChanged();
+void NativeSaveDataNow();
+LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                      bool& handled);
+void EnsureEnvironment();
+void StartEnvironment(bool useOptions);
+void CleanupOldExe();
+void PerfMark(const char* label);
+void PerfSlow(const char* label, double ms);
+int64_t PerfNowUs();
+void SetOsFullscreen(bool on);
+bool FocusActiveWebView();
 
 typedef HRESULT(STDAPICALLTYPE* CreateEnvFn)(
     PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
@@ -655,6 +827,174 @@ void LogLine(const std::string& msg) {
   CloseHandle(h);
 }
 void LogLineW(const std::wstring& msg) { LogLine(WideToUtf8(msg)); }
+
+// ------------------------------------------------- profilo stabile (3.0.7)
+// Cookie/login WebView2 vivono in %LOCALAPPDATA%\FraBrowser\WebView2,
+// indipendenti da dove sta FraBrowser.exe e dalla versione. L'updater
+// sostituisce solo l'exe: mai ClearBrowsingData, mai cartella profilo
+// alternativa vuota (era il bug: al riavvio post-update il nuovo
+// processo partiva mentre il vecchio chiudeva, l'environment sul
+// profilo occupato falliva e il fallback WebView2-alt mostrava un
+// profilo senza cookie).
+bool DirExists(const std::wstring& path) {
+  DWORD a = GetFileAttributesW(path.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+int64_t FileMtimeOf(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d))
+    return 0;
+  ULARGE_INTEGER u;
+  u.LowPart = d.ftLastWriteTime.dwLowDateTime;
+  u.HighPart = d.ftLastWriteTime.dwHighDateTime;
+  return (int64_t)(u.QuadPart / 10000);  // ms circa, solo confronti
+}
+std::wstring CookieFileOf(const std::wstring& profileDir) {
+  std::wstring modern = profileDir + L"\\EBWebView\\Default\\Network\\Cookies";
+  if (FileExists(modern)) return modern;
+  std::wstring legacy = profileDir + L"\\EBWebView\\Default\\Cookies";
+  return FileExists(legacy) ? legacy : modern;
+}
+int64_t ProfileCookieBytes(const std::wstring& profileDir) {
+  int64_t n = FileSizeOf(CookieFileOf(profileDir));
+  return n < 0 ? 0 : n;
+}
+bool ProfileHasCookies(const std::wstring& profileDir) {
+  // Un profilo WebView2 appena creato ha un DB cookie piccolo/vuoto:
+  // sopra questa soglia ci sono cookie veri da preservare.
+  return ProfileCookieBytes(profileDir) > 8192;
+}
+bool CopyTree(const std::wstring& src, const std::wstring& dst) {
+  if (!EnsureDir(dst)) return false;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((src + L"\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return false;
+  bool ok = true;
+  do {
+    std::wstring name = fd.cFileName;
+    if (name == L"." || name == L"..") continue;
+    std::wstring from = src + L"\\" + name;
+    std::wstring to = dst + L"\\" + name;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (!CopyTree(from, to)) ok = false;
+    } else if (!CopyFileW(from.c_str(), to.c_str(), FALSE)) {
+      ok = false;
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  return ok;
+}
+std::wstring TimestampSuffix() {
+  SYSTEMTIME st;
+  GetLocalTime(&st);
+  wchar_t buf[32];
+  swprintf(buf, 32, L"%04d%02d%02d-%02d%02d%02d", st.wYear, st.wMonth,
+           st.wDay, st.wHour, st.wMinute, st.wSecond);
+  return buf;
+}
+// Recupero una tantum: se il profilo stabile e' vuoto ma un profilo
+// alternativo/legacy (WebView2-alt delle versioni precedenti, roaming,
+// accanto all'exe) contiene cookie veri, lo si promuove a profilo
+// stabile senza cancellare nulla: l'eventuale profilo vuoto viene
+// rinominato in backup. Se il profilo stabile ha gia' cookie, non si
+// tocca niente (gli altri restano su disco come backup).
+void RecoverProfileIfNeeded(const std::wstring& exeDir,
+                            const std::wstring& roamingDir) {
+  LogLineW(L"Profilo WebView2 stabile: " + g_profileDir + L" (cookie " +
+           std::to_wstring(ProfileCookieBytes(g_profileDir)) + L" byte)");
+  if (ProfileHasCookies(g_profileDir)) return;
+  std::vector<std::wstring> candidates;
+  candidates.push_back(g_baseDir + L"\\WebView2-alt");
+  if (!roamingDir.empty())
+    candidates.push_back(roamingDir + L"\\FraBrowser\\WebView2");
+  if (!exeDir.empty()) {
+    candidates.push_back(exeDir + L"\\WebView2");
+    candidates.push_back(exeDir + L"\\FraBrowser\\WebView2");
+  }
+  for (const std::wstring& cand : candidates) {
+    if (cand == g_profileDir || !DirExists(cand) ||
+        !ProfileHasCookies(cand))
+      continue;
+    LogLineW(L"Recupero profilo con cookie da: " + cand + L" (cookie " +
+             std::to_wstring(ProfileCookieBytes(cand)) + L" byte)");
+    std::wstring backup;
+    if (DirExists(g_profileDir)) {
+      backup = g_baseDir + L"\\WebView2-backup-" + TimestampSuffix();
+      if (!MoveFileExW(g_profileDir.c_str(), backup.c_str(), 0)) {
+        LogLine("Recupero profilo: rinomina profilo vuoto in backup "
+                "fallita, GetLastError=" +
+                std::to_string(GetLastError()) + ", non tocco nulla");
+        return;
+      }
+      LogLineW(L"Profilo vuoto conservato in: " + backup);
+    }
+    bool moved = MoveFileExW(cand.c_str(), g_profileDir.c_str(), 0) != FALSE;
+    if (!moved) moved = CopyTree(cand, g_profileDir);
+    if (moved && ProfileHasCookies(g_profileDir)) {
+      LogLineW(L"Profilo recuperato in: " + g_profileDir);
+      return;
+    }
+    LogLine("Recupero profilo fallito: ripristino il profilo precedente");
+    if (DirExists(g_profileDir)) {
+      std::wstring failed =
+          g_baseDir + L"\\WebView2-failed-" + TimestampSuffix();
+      MoveFileExW(g_profileDir.c_str(), failed.c_str(), 0);
+    }
+    if (!backup.empty())
+      MoveFileExW(backup.c_str(), g_profileDir.c_str(), 0);
+    return;
+  }
+}
+// Se frabrowser-data.json manca/e' vuoto dopo un update, ripristina
+// l'ultimo backup pre-update invece di ripartire da zero.
+void RestoreDataBackupIfNeeded() {
+  if (FileSizeOf(g_dataFile) > 2) return;
+  std::wstring dir = g_baseDir + L"\\backup";
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((dir + L"\\frabrowser-data-before-*.json").c_str(),
+                            &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  std::wstring best;
+  int64_t bestMtime = -1;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    std::wstring path = dir + L"\\" + fd.cFileName;
+    int64_t mt = FileMtimeOf(path);
+    if (FileSizeOf(path) > 2 && mt > bestMtime) {
+      bestMtime = mt;
+      best = path;
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+  if (!best.empty() &&
+      CopyFileW(best.c_str(), g_dataFile.c_str(), FALSE))
+    LogLineW(L"Dati ripristinati da backup pre-update: " + best);
+}
+// Perf UI (3.0.3): log solo operazioni lente (>8 ms), max 1/sec, cosi'
+// il log diagnostico dice cosa blocca click/menu senza diventare lui
+// stesso il collo di bottiglia (LogLine apre/scrive/chiude il file).
+int64_t PerfNowUs() {
+  LARGE_INTEGER now{}, freq{};
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  return freq.QuadPart ? now.QuadPart * 1000000 / freq.QuadPart : 0;
+}
+void PerfSlow(const char* label, double ms) {
+  if (ms < 8.0) return;
+  static int64_t lastLogUs = 0;
+  int64_t now = PerfNowUs();
+  if (now - lastLogUs < 1000000) return;
+  lastLogUs = now;
+  char buf[192];
+  snprintf(buf, sizeof(buf), "Perf: %s lento %.1f ms", label, ms);
+  LogLine(buf);
+}
+struct PerfScope {
+  const char* label;
+  int64_t startUs;
+  explicit PerfScope(const char* l) : label(l), startUs(PerfNowUs()) {}
+  ~PerfScope() { PerfSlow(label, (PerfNowUs() - startUs) / 1000.0); }
+};
 void SetErrorDetail(const std::wstring& detail) {
   g_lastErrorDetail = detail;
   LogLineW(L"ERRORE: " + detail);
@@ -662,6 +1002,10 @@ void SetErrorDetail(const std::wstring& detail) {
 
 const UINT WM_APP_LISTS_DONE = WM_APP + 1;
 const UINT WM_APP_UPDATE = WM_APP + 2;
+const UINT WM_APP_EXT = WM_APP + 3;  // job estensioni Web Store (3.2.0)
+const UINT WM_APP_EXT_SEARCH = WM_APP + 4;  // ricerca Web Store (3.2.1)
+const UINT WM_APP_ENV_RETRY = WM_APP + 51;
+bool g_envRetryUseOptions = false;
 const UINT_PTR TIMER_LISTS = 1;
 const UINT_PTR TIMER_UPDATE_FIRST = 3;
 
@@ -721,6 +1065,12 @@ std::unordered_set<std::string> BuiltinSet() {
   for (const char* d : kBuiltinDomains) s.insert(d);
   return s;
 }
+DomainStore BuiltinStore() {
+  std::vector<std::string> domains;
+  domains.reserve(sizeof(kBuiltinDomains) / sizeof(kBuiltinDomains[0]));
+  for (const char* d : kBuiltinDomains) domains.emplace_back(d);
+  return DomainStore::Build(std::move(domains));
+}
 
 // ---------------------------------------------------------------------- URL
 std::string HostOf(const std::string& url) {
@@ -766,20 +1116,31 @@ bool IsLocalHost(const std::string& host) {
   return host.empty() || host == "localhost" || EndsWith(host, ".local") ||
          IsIpv4(host) || host.find(':') != std::string::npos;  // IPv6
 }
-bool SuffixMatch(const std::string& host,
-                 const std::unordered_set<std::string>& set) {
-  std::string h = host;
+bool SuffixMatch(const std::string& host, const DomainStore& set) {
+  std::string_view h(host);
   while (true) {
-    if (set.count(h)) return true;
+    if (set.Contains(h)) return true;
     size_t dot = h.find('.');
-    if (dot == std::string::npos) return false;
-    h = h.substr(dot + 1);
+    if (dot == std::string_view::npos) return false;
+    h.remove_prefix(dot + 1);
   }
 }
 bool IsWhitelisted(const std::string& host) {
   if (host.empty()) return false;
   for (const std::string& w : g_settings.whitelist)
     if (host == w || EndsWith(host, ("." + w).c_str())) return true;
+  return false;
+}
+// Domini core mai bloccati da Shields: senza questi YouTube perde header,
+// miniature, avatar o video. Gli annunci restano bloccati sui domini ad
+// veri (doubleclick, googlesyndication, googleadservices, ecc.).
+bool IsCriticalDomain(const std::string& host) {
+  static const char* const kCritical[] = {
+      "youtube.com", "youtu.be", "youtube-nocookie.com", "ytimg.com",
+      "googlevideo.com", "ggpht.com", "googleusercontent.com", "gstatic.com",
+  };
+  for (const char* d : kCritical)
+    if (host == d || EndsWith(host, (std::string(".") + d).c_str())) return true;
   return false;
 }
 std::string Registrable(const std::string& host) {
@@ -806,6 +1167,16 @@ bool AggressiveMatch(const std::string& urlLower) {
 // ------------------------------------------------------- impostazioni/dati
 void ApplySettingsJson(const Json& settings) {
   if (settings.type != Json::Obj) return;
+  // Cambio profilo (3.4.0): riparti dai default, altrimenti campi
+  // assenti nel nuovo profilo erediterebbero valori del precedente.
+  std::vector<std::string> keepWhitelist = g_settings.whitelist;
+  g_settings = Settings{};
+  g_settings.whitelist = std::move(keepWhitelist);
+  g_settings.searchEngine = settings.GetStr("searchEngine", g_settings.searchEngine);
+  g_settings.homepage = settings.GetStr("homepage", g_settings.homepage);
+  g_settings.startup = settings.GetStr("startup", g_settings.startup);
+  g_settings.theme = settings.GetStr("theme", g_settings.theme);
+  if (settings.HasNum("zoom")) g_settings.zoom = (int)settings.GetNum("zoom", 100);
   g_settings.adblock = settings.GetBool("adblock", g_settings.adblock);
   g_settings.cosmetic = settings.GetBool("cosmetic", g_settings.cosmetic);
   g_settings.fingerprint =
@@ -816,11 +1187,51 @@ void ApplySettingsJson(const Json& settings) {
       "blockThirdPartyCookies", g_settings.blockThirdPartyCookies);
   g_settings.hardwareAcceleration = settings.GetBool(
       "hardwareAcceleration", g_settings.hardwareAcceleration);
+  g_settings.lightMode = settings.GetBool("lightMode", g_settings.lightMode);
+  g_settings.memorySaver =
+      settings.GetBool("memorySaver", g_settings.memorySaver);
   g_settings.autoUpdateCheck =
       settings.GetBool("autoUpdateCheck", g_settings.autoUpdateCheck);
+  g_settings.bookmarksBar =
+      settings.GetBool("bookmarksBar", g_settings.bookmarksBar);
+  g_settings.customSearch = settings.GetStr("customSearch", g_settings.customSearch);
+  g_settings.secureDns = settings.GetStr("secureDns", g_settings.secureDns);
+  g_settings.autofill = settings.GetBool("autofill", g_settings.autofill);
+  g_settings.passwordSave =
+      settings.GetBool("passwordSave", g_settings.passwordSave);
+  g_settings.extensions = settings.GetBool("extensions", g_settings.extensions);
+  g_settings.accent = settings.GetStr("accent", g_settings.accent);
+  g_settings.forceDark = settings.GetBool("forceDark", g_settings.forceDark);
+  g_settings.trackingPrevention =
+      settings.GetBool("trackingPrevention", g_settings.trackingPrevention);
+  // Lingua: default inglese per i nuovi utenti. Chi ha gia' dati salvati
+  // senza la chiave (versioni <=3.1.0, UI italiana) resta in italiano:
+  // niente cambio a sorpresa, dati/cookie intatti, scelta in Impostazioni.
+  if (settings.Find("language"))
+    g_settings.language = settings.GetStr("language", "en");
+  else
+    g_settings.language = "it";
   const Json* mode = settings.Find("shieldsMode");
   if (mode && mode->type == Json::Str)
     g_settings.aggressive = (mode->str == "aggressive");
+  g_settings.customTheme =
+      settings.GetBool("customTheme", g_settings.customTheme);
+  g_settings.customBg = settings.GetStr("customBg", g_settings.customBg);
+  g_settings.customSurface =
+      settings.GetStr("customSurface", g_settings.customSurface);
+  g_settings.customText =
+      settings.GetStr("customText", g_settings.customText);
+  g_settings.customAccent =
+      settings.GetStr("customAccent", g_settings.customAccent);
+  g_settings.customNtBg1 =
+      settings.GetStr("customNtBg1", g_settings.customNtBg1);
+  g_settings.customNtBg2 =
+      settings.GetStr("customNtBg2", g_settings.customNtBg2);
+  g_settings.newTabBg = settings.GetStr("newTabBg", g_settings.newTabBg);
+  if (settings.HasNum("cornerRadius"))
+    g_settings.cornerRadius =
+        std::max(0, std::min(28, (int)settings.GetNum("cornerRadius", 16)));
+  g_settings.density = settings.GetStr("density", g_settings.density);
 }
 void ApplyWhitelistJson(const Json& arr) {
   if (arr.type != Json::Arr) return;
@@ -833,9 +1244,11 @@ void ApplyWhitelistJson(const Json& arr) {
 void ApplyDataJson(const Json& data) {
   if (data.type != Json::Obj) return;
   if (const Json* s = data.Find("settings")) ApplySettingsJson(*s);
+  g_settings.whitelist.clear();
   if (const Json* w = data.Find("adblockWhitelist")) ApplyWhitelistJson(*w);
-  if (data.HasNum("adblockTotal"))
-    g_adblockTotal = (int64_t)data.GetNum("adblockTotal", 0);
+  g_adblockTotal = data.HasNum("adblockTotal")
+                       ? (int64_t)data.GetNum("adblockTotal", 0)
+                       : 0;
 }
 
 // Script Shields con la config corrente al posto di __FB_CONFIG__.
@@ -845,6 +1258,7 @@ std::wstring ShieldsScript() {
   cfg.Set("cosmetic", Json::MakeBool(g_settings.cosmetic));
   cfg.Set("aggressive", Json::MakeBool(g_settings.aggressive));
   cfg.Set("fingerprint", Json::MakeBool(g_settings.fingerprint));
+  cfg.Set("forceDark", Json::MakeBool(g_settings.forceDark));
   Json wl = Json::MakeArr();
   for (const std::string& w : g_settings.whitelist)
     wl.arr.push_back(Json::MakeStr(w));
@@ -862,21 +1276,27 @@ std::wstring ShieldsScript() {
 
 // ------------------------------------------- opzioni environment (manuale)
 // WebView2EnvironmentOptions.h richiede WRL: implementazione COM a mano.
-struct EnvOptions : HandlerBase<ICoreWebView2EnvironmentOptions,
-                                &IID_ICoreWebView2EnvironmentOptions> {
+struct EnvOptions : ICoreWebView2EnvironmentOptions,
+                    ICoreWebView2EnvironmentOptions2,
+                    ICoreWebView2EnvironmentOptions3,
+                    ICoreWebView2EnvironmentOptions4,
+                    ICoreWebView2EnvironmentOptions5,
+                    ICoreWebView2EnvironmentOptions6 {
+  std::atomic<long> ref{1};
+  void (*deleter)(void*) = nullptr;
   std::wstring additionalArgs, language, targetVersion;
   bool hasArgs = false, hasLanguage = false, hasTarget = false;
   BOOL allowSso = FALSE;
+  BOOL exclusiveFolder = FALSE;
+  BOOL customCrash = FALSE;
+  BOOL trackingPrevention = TRUE;
+  BOOL extensionsEnabled = FALSE;
   static const std::wstring& EmptyString() {
     static const std::wstring empty;
     return empty;
   }
   static HRESULT CopyOut(const std::wstring& v, bool has, LPWSTR* out) {
     if (!out) return E_POINTER;
-    // Mai *out=nullptr con S_OK: il loader valida le opzioni chiamando
-    // i getter e una stringa nulla puo' dare E_INVALIDARG sincrono.
-    // Valore non impostato = stringa vuota allocata, come le opzioni
-    // ufficiali di WebView2EnvironmentOptions.h.
     const std::wstring& value = has ? v : EmptyString();
     size_t bytes = (value.size() + 1) * sizeof(wchar_t);
     *out = (LPWSTR)CoTaskMemAlloc(bytes);
@@ -884,40 +1304,84 @@ struct EnvOptions : HandlerBase<ICoreWebView2EnvironmentOptions,
     memcpy(*out, value.c_str(), bytes);
     return S_OK;
   }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == IID_IUnknown || riid == IID_ICoreWebView2EnvironmentOptions)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions2)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions2*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions3)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions3*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions4)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions4*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions5)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions5*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions6)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions6*>(this);
+    else { *ppv = nullptr; return E_NOINTERFACE; }
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)++ref; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    long r = --ref;
+    if (r == 0 && deleter) deleter(this);
+    return (ULONG)r;
+  }
   HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR* v) override {
     return CopyOut(additionalArgs, hasArgs, v);
   }
   HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR v) override {
-    hasArgs = v != nullptr;
-    additionalArgs = v ? v : L"";
-    return S_OK;
+    hasArgs = v != nullptr; additionalArgs = v ? v : L""; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* v) override {
     return CopyOut(language, hasLanguage, v);
   }
   HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR v) override {
-    hasLanguage = v != nullptr;
-    language = v ? v : L"";
-    return S_OK;
+    hasLanguage = v != nullptr; language = v ? v : L""; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* v) override {
     return CopyOut(targetVersion, hasTarget, v);
   }
   HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR v) override {
-    hasTarget = v != nullptr;
-    targetVersion = v ? v : L"";
-    return S_OK;
+    hasTarget = v != nullptr; targetVersion = v ? v : L""; return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(
-      BOOL* v) override {
-    if (!v) return E_POINTER;
-    *v = allowSso;
-    return S_OK;
+  HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* v) override {
+    if (!v) return E_POINTER; *v = allowSso; return S_OK;
   }
-  HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(
-      BOOL v) override {
-    allowSso = v;
-    return S_OK;
+  HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL v) override {
+    allowSso = v; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_ExclusiveUserDataFolderAccess(BOOL* v) override {
+    if (!v) return E_POINTER; *v = exclusiveFolder; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_ExclusiveUserDataFolderAccess(BOOL v) override {
+    exclusiveFolder = v; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsCustomCrashReportingEnabled(BOOL* v) override {
+    if (!v) return E_POINTER; *v = customCrash; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_IsCustomCrashReportingEnabled(BOOL v) override {
+    customCrash = v; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE GetCustomSchemeRegistrations(
+      UINT32* count, ICoreWebView2CustomSchemeRegistration*** regs) override {
+    if (!count || !regs) return E_POINTER;
+    *count = 0; *regs = nullptr; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE SetCustomSchemeRegistrations(
+      UINT32, ICoreWebView2CustomSchemeRegistration**) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_EnableTrackingPrevention(BOOL* v) override {
+    if (!v) return E_POINTER; *v = trackingPrevention; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_EnableTrackingPrevention(BOOL v) override {
+    trackingPrevention = v; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_AreBrowserExtensionsEnabled(BOOL* v) override {
+    if (!v) return E_POINTER; *v = extensionsEnabled; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_AreBrowserExtensionsEnabled(BOOL v) override {
+    extensionsEnabled = v; return S_OK;
   }
 };
 
@@ -935,8 +1399,22 @@ struct Tab {
   int64_t blocked = 0;
   std::wstring scriptId;
   int scriptGen = 0;
+  bool suspended = false;
+  bool controllerRequested = false;
+  RECT lastContainerRect{0, 0, -1, -1};
+  bool lastContainerVisible = false;
+  RECT lastBounds{0, 0, -1, -1};
+  bool lastCtrlVisible = false;
+  bool ctrlVisibleSet = false;
+  bool incognito = false;
+  std::string profile;           // "" = profilo principale
+  bool muted = false;
+  std::string pageHost;          // cache host pagina (niente SourceOf per richiesta)
+  int memoryLevel = -1;          // -1 ignoto, 0 normal, 1 low
+  ULONGLONG lastBlockedNotify = 0;
 };
 std::map<int64_t, std::shared_ptr<Tab>> g_tabs;
+int64_t g_splitTabId = 0;  // seconda scheda in split view (0 = nessuna)
 
 template <class T>
 ComPtr<T> QueryTo(IUnknown* unk, const IID& iid) {
@@ -950,6 +1428,105 @@ std::shared_ptr<Tab> FindTab(int64_t id) {
   return it == g_tabs.end() ? nullptr : it->second;
 }
 
+// Argomenti Chromium per ridurre RAM (2.1.5). Misura reale 2.1.0:
+// 160,7 MB Nuova scheda, processo GPU separato 64,8 MB.
+// --in-process-gpu: GPU nel processo browser, niente processo GPU
+// separato (accelerazione hardware resta attiva). Toggle spento:
+// --disable-gpu. Niente argomenti che toccano video/DRM/codec/Shields.
+// Se la creazione environment con options fallisce, HandleEnvFailure
+// riprova con options=nullptr: l'avvio non si rompe mai per gli args.
+std::wstring BuildBrowserArguments() {
+  // 3.0.2: YouTube home reale 529,0 MB / 9 processi. Non e' la UI
+  // nativa (10,7 MB Nuova scheda): sono renderer/site-isolation,
+  // utility, GPU/software raster e cache del motore. Modalita'
+  // leggera (default) stringe processi/cache/heap senza disattivare
+  // site isolation (sicurezza) e senza toccare codec/DRM/Shields.
+  // Se environment con options fallisce si riprova options=nullptr.
+  const bool light = g_settings.lightMode || !g_settings.hardwareAcceleration;
+  std::wstring args =
+      L"--disable-features=Translate,MediaRouter,OptimizationHints,"
+      L"AutofillServerCommunication,InterestFeedContentSuggestions,"
+      L"CalculateNativeWinOcclusion,msSmartScreenProtection,"
+      L"EdgeShoppingAssistant,msEdgeCollections,BackForwardCache,"
+      L"SpareRendererForSitePerProcess,Prerender2,SpeculationRules,"
+      L"NoStatePrefetch,NetworkPrediction ";
+  if (light)
+    args += L"--disable-features=AudioServiceOutOfProcess ";
+  args +=
+      L"--disable-component-update --disable-domain-reliability "
+      L"--disable-sync --disable-breakpad --no-first-run "
+      L"--disable-default-apps "
+      L"--disable-background-networking --aggressive-cache-discard "
+      L"--disable-gpu-shader-disk-cache "
+      L"--disable-gpu-process-high-mem-buffer "
+      L"--max-unused-resource-memory-usage-percentage=5 ";
+  args += light ? L"--renderer-process-limit=2 "
+                  L"--disk-cache-size=16777216 --media-cache-size=8388608 "
+                  L"--js-flags=--max-old-space-size=192 "
+                  L"--enable-low-end-device-mode --dns-prefetch-disable "
+                : L"--renderer-process-limit=4 "
+                  L"--disk-cache-size=33554432 --media-cache-size=16777216 "
+                  L"--js-flags=--max-old-space-size=256 "
+                  L"--force-gpu-mem-available-mb=96 ";
+  if (!g_settings.extensions) args += L"--disable-extensions ";
+  if (g_settings.secureDns == "cloudflare")
+    args += L"--enable-features=DnsOverHttps "
+            L"--dns-over-https-templates=https://cloudflare-dns.com/dns-query ";
+  else if (g_settings.secureDns == "google")
+    args += L"--enable-features=DnsOverHttps "
+            L"--dns-over-https-templates=https://dns.google/dns-query ";
+  else if (g_settings.secureDns == "quad9")
+    args += L"--enable-features=DnsOverHttps "
+            L"--dns-over-https-templates=https://dns.quad9.net/dns-query ";
+  if (light)
+    args += L"--disable-gpu --disable-gpu-compositing "
+            L"--disable-accelerated-2d-canvas "
+            L"--disable-accelerated-video-decode "
+            L"--disable-accelerated-video-encode "
+            L"--disable-gpu-rasterization --disable-oop-rasterization "
+            L"--num-raster-threads=2";
+  return args;
+}
+void SetMemoryLevel(const std::shared_ptr<Tab>& tab, bool low) {
+  if (!tab || !tab->web) return;
+  const int level = low ? 1 : 0;
+  if (tab->memoryLevel == level) return;
+  ComPtr<ICoreWebView2_19> web19 =
+      QueryTo<ICoreWebView2_19>(tab->web.Get(), IID_ICoreWebView2_19);
+  if (web19 &&
+      SUCCEEDED(web19->put_MemoryUsageTargetLevel(
+          low ? COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+              : COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)))
+    tab->memoryLevel = level;
+}
+
+
+void SuspendTab(const std::shared_ptr<Tab>& tab) {
+  if (!tab || !tab->web || tab->suspended || tab->id == g_activeTabId) return;
+  ComPtr<ICoreWebView2_3> web3 =
+      QueryTo<ICoreWebView2_3>(tab->web.Get(), IID_ICoreWebView2_3);
+  if (!web3) return;
+  const int64_t id = tab->id;
+  auto* h = MakeHandler<TrySuspendHandler>(
+      [id](HRESULT hr, BOOL ok) -> HRESULT {
+        std::shared_ptr<Tab> t = FindTab(id);
+        if (t && SUCCEEDED(hr) && ok) {
+          t->suspended = true;
+          LogLine("tab sospesa id=" + std::to_string((long long)id));
+        }
+        return S_OK;
+      });
+  web3->TrySuspend(h);
+  ReleaseHandler(h);
+}
+void ResumeTab(const std::shared_ptr<Tab>& tab) {
+  if (!tab || !tab->web || !tab->suspended) return;
+  ComPtr<ICoreWebView2_3> web3 =
+      QueryTo<ICoreWebView2_3>(tab->web.Get(), IID_ICoreWebView2_3);
+  if (web3) web3->Resume();
+  tab->suspended = false;
+}
+
 // ---------------------------------------------------------------- bridge UI
 Json ListInfoJson() {
   Json j = Json::MakeObj();
@@ -958,23 +1535,8 @@ Json ListInfoJson() {
   j.Set("source", Json::MakeStr(g_listInfo.source));
   return j;
 }
-void PostToUiRaw(const std::wstring& json) {
-  if (g_ui) g_ui->PostWebMessageAsJson(json.c_str());
-}
-void SendToUi(const Json& msg) {
-  std::wstring w = Utf8ToWide(ToJson(msg));
-  if (!g_ui || !g_uiReady) {
-    g_uiQueue.push_back(std::move(w));
-    return;
-  }
-  PostToUiRaw(w);
-}
-void SendShortcut(const char* action) {
-  Json m = Json::MakeObj();
-  m.Set("type", Json::MakeStr("shortcut"));
-  m.Set("action", Json::MakeStr(action));
-  SendToUi(m);
-}
+void SendToUi(const Json& msg) { NativeDispatch(msg); }
+void SendShortcut(const char* action) { NativeShortcut(action); }
 std::string SourceOf(ICoreWebView2* web) {
   if (!web) return std::string();
   LPWSTR p = nullptr;
@@ -1005,21 +1567,37 @@ Json TabEventBase(int64_t id, const char* event) {
 }
 
 // -------------------------------------------------------------------- layout
+double g_dpiScaleCache = 0;
 double DpiScale() {
+  // Cache (3.0.3): S() e' chiamato centinaia di volte per paint/input;
+  // GetDpiForWindow a ogni chiamata era lavoro ripetuto sul percorso
+  // caldo. Invalidata in WM_DPICHANGED (NativeInvalidateDpiCache).
+  if (g_dpiScaleCache > 0) return g_dpiScaleCache;
   typedef UINT(WINAPI * GetDpiForWindowFn)(HWND);
   static GetDpiForWindowFn fn = (GetDpiForWindowFn)GetProcAddress(
       GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
   UINT dpi = (fn && g_hwnd) ? fn(g_hwnd) : 96;
-  return dpi ? dpi / 96.0 : 1.0;
+  g_dpiScaleCache = dpi ? dpi / 96.0 : 1.0;
+  return g_dpiScaleCache;
 }
+void NativeInvalidateDpiCache() { g_dpiScaleCache = 0; }
 // Contenitori HWND separati per UI e per ogni scheda: i controller
 // WebView2 sono finestre figlie del contenitore, cosi' z-order,
 // visibilita' e bounds del contenuto sono sotto il nostro controllo
 // esplicito (prima UI e schede condividevano lo stesso HWND padre e
 // la UI a tutto schermo restava sopra il contenuto delle schede:
 // navigazione ok, pagina invisibile).
+bool FocusActiveWebView();  // definita sotto, dopo LayoutTabs
 LRESULT CALLBACK ContainerProc(HWND hwnd, UINT msg, WPARAM wParam,
                                LPARAM lParam) {
+  if (msg == WM_SETFOCUS || msg == WM_LBUTTONDOWN ||
+      msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN) {
+    // Il click sulla pagina deve dare il focus alla WebView, non al
+    // contenitore nativo: altrimenti frecce volume/seek e shortcut
+    // del sito (YouTube) non arrivano mai al player.
+    FocusActiveWebView();
+    if (msg == WM_SETFOCUS) return 0;
+  }
   if (msg == WM_ERASEBKGND) {
     RECT r;
     GetClientRect(hwnd, &r);
@@ -1058,14 +1636,11 @@ HWND CreateContainer() {
 // inviato dalla UI non e' ancora arrivato o e' implausibile.
 RECT ContentRect(int cw, int ch, bool fullscreen) {
   if (fullscreen) return RECT{0, 0, cw, ch};
-  const double dpr = DpiScale();
-  double topCss = g_layoutTop;
-  if (topCss < 40 || topCss > 300) topCss = 90;  // tabs+toolbar
-  int top = (int)std::lround(topCss * dpr);
+  int top = NativeChromeHeightPx();
   top = std::max(0, std::min(top, std::max(0, ch - 50)));
-  int panel = (int)std::lround(g_layoutPanel * dpr);
-  panel = std::max(0, std::min(panel, std::max(0, cw - 200)));
-  return RECT{0, top, std::max(0, cw - panel), ch};
+  int inset = NativeFrameInsetPx();
+  return RECT{inset, top, std::max(inset, cw - inset),
+              std::max(top, ch - inset)};
 }
 void LayoutTabs() {
   if (!g_hwnd) return;
@@ -1074,68 +1649,133 @@ void LayoutTabs() {
   const int cw = client.right - client.left;
   const int ch = client.bottom - client.top;
   if (cw <= 0 || ch <= 0) return;
-  if (g_uiContainer)
-    SetWindowPos(g_uiContainer, nullptr, 0, 0, cw, ch,
-                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  if (g_uiCtrl) {
-    RECT r{0, 0, cw, ch};
-    g_uiCtrl->put_Bounds(r);
-    g_uiCtrl->NotifyParentWindowPositionChanged();
-  }
-  bool hasActiveWeb = false;
-  RECT activeRect{};
+  RECT full = ContentRect(cw, ch, false);
+  bool split = g_splitTabId != 0 && g_splitTabId != g_activeTabId &&
+               FindTab(g_splitTabId) != nullptr;
+  int mid = (full.left + full.right) / 2;
   for (auto& kv : g_tabs) {
     Tab& t = *kv.second;
     const bool active = (t.id == g_activeTabId);
-    if (active) {
-      hasActiveWeb = true;
-      activeRect = ContentRect(cw, ch, t.fullscreen);
-      const int w = std::max(0L, activeRect.right - activeRect.left);
-      const int h = std::max(0L, activeRect.bottom - activeRect.top);
-      if (t.container)
-        SetWindowPos(t.container, HWND_TOP, activeRect.left, activeRect.top,
-                     w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    const bool splitTab = split && t.id == g_splitTabId;
+    if (active || splitTab) {
+      RECT rect = t.fullscreen && active ? ContentRect(cw, ch, true)
+                  : !split ? full
+                  : active ? RECT{full.left, full.top, mid - 1, full.bottom}
+                           : RECT{mid + 1, full.top, full.right, full.bottom};
+      const int w = std::max(0L, rect.right - rect.left);
+      const int h = std::max(0L, rect.bottom - rect.top);
+      if (t.container &&
+          (!EqualRect(&t.lastContainerRect, &rect) ||
+           !t.lastContainerVisible)) {
+        SetWindowPos(t.container, HWND_BOTTOM, rect.left, rect.top, w, h,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+        t.lastContainerRect = rect;
+        t.lastContainerVisible = true;
+      }
+      SetMemoryLevel(kv.second, g_settings.memorySaver || g_settings.lightMode);
       if (t.ctrl) {
         RECT r{0, 0, w, h};
-        t.ctrl->put_Bounds(r);
-        t.ctrl->put_IsVisible(TRUE);
-        t.ctrl->NotifyParentWindowPositionChanged();
+        bool boundsChanged = !EqualRect(&t.lastBounds, &r);
+        if (boundsChanged) {
+          t.ctrl->put_Bounds(r);
+          t.lastBounds = r;
+        }
+        if (!t.ctrlVisibleSet || !t.lastCtrlVisible) {
+          t.ctrl->put_IsVisible(TRUE);
+          t.lastCtrlVisible = true;
+          t.ctrlVisibleSet = true;
+          boundsChanged = true;
+        }
+        if (boundsChanged) t.ctrl->NotifyParentWindowPositionChanged();
       }
     } else {
-      if (t.ctrl) {
+      SetMemoryLevel(kv.second, true);
+      if (t.ctrl && (!t.ctrlVisibleSet || t.lastCtrlVisible)) {
         t.ctrl->put_IsVisible(FALSE);
+        t.lastCtrlVisible = false;
+        t.ctrlVisibleSet = true;
         t.ctrl->NotifyParentWindowPositionChanged();
       }
-      if (t.container) ShowWindow(t.container, SW_HIDE);
+      if (t.container && t.lastContainerVisible) {
+        ShowWindow(t.container, SW_HIDE);
+        t.lastContainerVisible = false;
+      }
     }
   }
-  if (!hasActiveWeb && g_uiContainer)
-    SetWindowPos(g_uiContainer, HWND_TOP, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-  static std::string lastLog;
-  std::string line =
-      "Layout: client=" + std::to_string(cw) + "x" + std::to_string(ch) +
-      " topCss=" + std::to_string((int)g_layoutTop) +
-      " panelCss=" + std::to_string((int)g_layoutPanel) +
-      " activeTab=" + std::to_string((long long)g_activeTabId) +
-      " rect=" + std::to_string(activeRect.left) + "," +
-      std::to_string(activeRect.top) + "-" +
-      std::to_string(activeRect.right) + "," +
-      std::to_string(activeRect.bottom) +
-      " tabs=" + std::to_string(g_tabs.size());
-  if (line != lastLog) {
-    lastLog = line;
-    LogLine(line);
-  }
+  NativeLayoutOverlay();
+}
+bool FocusActiveWebView() {
+  std::shared_ptr<Tab> t = FindTab(g_activeTabId);
+  if (!t || !t->ctrl) return false;
+  return SUCCEEDED(t->ctrl->MoveFocus(
+      COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC));
 }
 void ActivateTab(int64_t id) {
   g_activeTabId = id;
   LayoutTabs();
   std::shared_ptr<Tab> t = FindTab(id);
-  if (t && t->ctrl)
-    t->ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-  else if (id == 0 && g_uiCtrl)
-    g_uiCtrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+  ResumeTab(t);
+  if (!FocusActiveWebView() && id == 0 && g_hwnd) SetFocus(g_hwnd);
+}
+
+// Vero fullscreen OS: niente barra titolo ne' taskbar. Salva stile,
+ // ex-style e WINDOWPLACEMENT (posizione, dimensioni, massimizzata) e
+ // li ripristina all'uscita. La finestra copre il monitor intero ed e'
+ // topmost solo durante il fullscreen.
+void SetOsFullscreen(bool on) {
+  if (!g_hwnd || on == g_osFullscreen) {
+    if (on == g_osFullscreen) LayoutTabs();
+    return;
+  }
+  if (on) {
+    g_savedPlacement.length = sizeof(g_savedPlacement);
+    g_savedPlacementValid =
+        GetWindowPlacement(g_hwnd, &g_savedPlacement) != FALSE;
+    g_savedStyle = GetWindowLongPtrW(g_hwnd, GWL_STYLE);
+    g_savedExStyle = GetWindowLongPtrW(g_hwnd, GWL_EXSTYLE);
+    HMONITOR monitor =
+        MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(monitor, &mi)) return;
+    // Da massimizzata, Windows clampa SetWindowPos all'area di lavoro:
+    // prima ripristina (placement salvato sopra), poi popup monitor.
+    if (IsZoomed(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    g_osFullscreen = true;
+    NativeSetFullscreenFlag(true);
+    SetWindowLongPtrW(g_hwnd, GWL_STYLE,
+                      (g_savedStyle & ~(WS_CAPTION | WS_THICKFRAME |
+                                        WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+                                        WS_SYSMENU)) |
+                          WS_POPUP);
+    SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE,
+                      g_savedExStyle & ~(WS_EX_DLGMODALFRAME |
+                                         WS_EX_WINDOWEDGE |
+                                         WS_EX_CLIENTEDGE |
+                                         WS_EX_STATICEDGE));
+    SetWindowPos(g_hwnd, HWND_TOPMOST, mi.rcMonitor.left, mi.rcMonitor.top,
+                 mi.rcMonitor.right - mi.rcMonitor.left,
+                 mi.rcMonitor.bottom - mi.rcMonitor.top,
+                 SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    LogLine("Fullscreen OS attivo");
+  } else {
+    g_osFullscreen = false;
+    NativeSetFullscreenFlag(false);
+    if (g_savedStyle)
+      SetWindowLongPtrW(g_hwnd, GWL_STYLE, g_savedStyle);
+    if (g_savedExStyle)
+      SetWindowLongPtrW(g_hwnd, GWL_EXSTYLE, g_savedExStyle);
+    SetWindowPos(g_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    if (g_savedPlacementValid)
+      SetWindowPlacement(g_hwnd, &g_savedPlacement);
+    LogLine("Fullscreen OS disattivo, finestra ripristinata");
+  }
+  LayoutTabs();
+  if (g_hwnd) {
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+    UpdateWindow(g_hwnd);
+  }
 }
 
 // ------------------------------------------------------------- script Shields
@@ -1170,18 +1810,63 @@ HRESULT OnAccelerator(ICoreWebView2AcceleratorKeyPressedEventArgs* args) {
       kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN)
     return S_OK;
   if (FAILED(args->get_VirtualKey(&vk))) return S_OK;
+  if (vk == VK_ESCAPE && g_osFullscreen) {
+    args->put_Handled(TRUE);
+    std::shared_ptr<Tab> t = FindTab(g_activeTabId);
+    if (t && t->web)
+      t->web->ExecuteScript(
+          L"if(document.fullscreenElement)document.exitFullscreen();",
+          nullptr);
+    SetOsFullscreen(false);
+    return S_OK;
+  }
   const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
   const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-  if (!ctrl || alt) return S_OK;
+  const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
   const char* action = nullptr;
-  switch (vk) {
-    case 'T': action = "new-tab"; break;
-    case 'W': action = "close-tab"; break;
-    case 'L': action = "focus-address"; break;
-    case 'R': action = "reload"; break;
-    case 'D': action = "bookmark"; break;
-    default: return S_OK;
+  if (vk == VK_F11) action = "fullscreen";
+  else if (vk == VK_F12) action = "devtools";
+  else if (vk == VK_F5 && !ctrl && !alt) action = "reload";
+  else if (alt && !ctrl && vk == VK_LEFT) action = "back";
+  else if (alt && !ctrl && vk == VK_RIGHT) action = "forward";
+  else if (ctrl && !alt && shift) {
+    switch (vk) {
+      case 'T': action = "reopen-tab"; break;
+      case 'N': action = "incognito"; break;
+      case 'M': action = "profiles"; break;
+      case 'B': action = "bookmarks-bar"; break;
+      case 'O': action = "bookmarks"; break;
+      case 'I': action = "devtools"; break;
+      case VK_TAB: action = "prev-tab"; break;
+      default: break;
+    }
+  } else if (ctrl && !alt && !shift) {
+    switch (vk) {
+      case 'T': action = "new-tab"; break;
+      case 'W': action = "close-tab"; break;
+      case 'L': action = "focus-address"; break;
+      case 'R': action = "reload"; break;
+      case 'D': action = "bookmark"; break;
+      case 'F': action = "find"; break;
+      case 'P': action = "print"; break;
+      case 'S': action = "save-pdf"; break;
+      case 'J': action = "downloads"; break;
+      case 'H': action = "history"; break;
+      case VK_TAB: action = "next-tab"; break;
+      case VK_OEM_PLUS: case VK_ADD: action = "zoom-in"; break;
+      case VK_OEM_MINUS: case VK_SUBTRACT: action = "zoom-out"; break;
+      case '0': action = "zoom-reset"; break;
+      default:
+        if (vk >= '1' && vk <= '8') {
+          std::string a = "tab-" + std::to_string(vk - '0');
+          args->put_Handled(TRUE);
+          SendShortcut(a.c_str());
+          return S_OK;
+        }
+        break;
+    }
   }
+  if (!action) return S_OK;
   args->put_Handled(TRUE);
   SendShortcut(action);
   return S_OK;
@@ -1197,18 +1882,22 @@ void AttachAccelerator(ICoreWebView2Controller* ctrl) {
   ctrl->add_AcceleratorKeyPressed(h, &tok);
   ReleaseHandler(h);
 }
-void ConfigureWebView(ICoreWebView2* web, bool isUi) {
+void ConfigureWebView(ICoreWebView2* web) {
   ComPtr<ICoreWebView2Settings> settings;
   if (SUCCEEDED(web->get_Settings(settings.Out())) && settings) {
     settings->put_IsStatusBarEnabled(FALSE);
-    settings->put_IsWebMessageEnabled(isUi ? TRUE : FALSE);
+    settings->put_IsWebMessageEnabled(FALSE);
     settings->put_AreHostObjectsAllowed(FALSE);
+    // Autofill/password solo se Valerio li attiva in Impostazioni:
+    // di default off (meno processi utility e superficie).
+    ComPtr<ICoreWebView2Settings4> settings4 =
+        QueryTo<ICoreWebView2Settings4>(settings.Get(),
+                                        IID_ICoreWebView2Settings4);
+    if (settings4) {
+      settings4->put_IsGeneralAutofillEnabled(g_settings.autofill ? TRUE : FALSE);
+      settings4->put_IsPasswordAutosaveEnabled(g_settings.passwordSave ? TRUE : FALSE);
+    }
   }
-  ComPtr<ICoreWebView2_3> web3 = QueryTo<ICoreWebView2_3>(web, IID_ICoreWebView2_3);
-  if (web3)
-    web3->SetVirtualHostNameToFolderMapping(
-        L"frabrowser.local", g_uiDir.c_str(),
-        COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);
 }
 
 // Risposta sintetica (403 vuoto / redirect 307) tramite environment.
@@ -1258,21 +1947,43 @@ HRESULT OnWebResource(int64_t tabId, ICoreWebView2* sender,
     }
   }
   if (isDocument || !g_settings.adblock) return S_OK;
+  // Endpoint annunci YouTube first-party sicuri da bloccare: statistiche
+  // annuncio e pagead. NON googlevideo.com: li' viaggia anche il video
+  // vero, bloccarlo romperebbe la riproduzione (pre-roll gestito da
+  // Shields sul player: skip/mute/velocita').
+  if ((host == "youtube.com" || EndsWith(host, ".youtube.com")) &&
+      (url.find("/api/stats/ads") != std::string::npos ||
+       url.find("/pagead/") != std::string::npos ||
+       url.find("/ptracking") != std::string::npos)) {
+    SetSyntheticResponse(args, 403, L"Forbidden", L"");
+    ++tab->blocked;
+    ++g_adblockTotal;
+    return S_OK;
+  }
 
-  const std::string pageHost = HostOf(SourceOf(sender));
+  if (tab->pageHost.empty()) tab->pageHost = HostOf(SourceOf(sender));
+  const std::string& pageHost = tab->pageHost;
   if (pageHost == "frabrowser.local" || IsWhitelisted(pageHost)) return S_OK;
 
-  bool block = SuffixMatch(host, g_blockedDomains);
-  if (!block && g_settings.aggressive && host != pageHost)
-    block = AggressiveMatch(ToLower(url));
+  // Mai bloccare domini core o richieste first-party dello stesso sito:
+  // le regole EasyList/EasyPrivacy con opzioni ($domain=, $third-party...)
+  // qui sono ridotte a soli domini, quindi senza questa guardia una regola
+  // contestuale potrebbe rompere parti essenziali della pagina.
+  bool block = false;
+  if (!IsCriticalDomain(host) && Registrable(host) != Registrable(pageHost)) {
+    block = SuffixMatch(host, g_blockedDomains);
+    if (!block && g_settings.aggressive)
+      block = AggressiveMatch(ToLower(url));
+  }
   if (block) {
     SetSyntheticResponse(args, 403, L"Forbidden", L"");
     ++tab->blocked;
     ++g_adblockTotal;
-    Json m = TabEventBase(tabId, "blocked");
-    m.Set("count", Json::MakeNum((double)tab->blocked));
-    m.Set("total", Json::MakeNum((double)g_adblockTotal));
-    SendToUi(m);
+    const ULONGLONG now = GetTickCount64();
+    if (now - tab->lastBlockedNotify >= 250) {
+      tab->lastBlockedNotify = now;
+      NativeBlocked(tabId, tab->blocked, g_adblockTotal);
+    }
     return S_OK;
   }
 
@@ -1307,7 +2018,39 @@ std::wstring UniqueDownloadPath(const std::wstring& suggested) {
   }
   return candidate;
 }
-HRESULT OnDownloadStarting(ICoreWebView2DownloadStartingEventArgs* args) {
+struct DownloadItem {
+  int64_t id = 0;
+  std::string name;
+  std::string path;
+  std::string url;
+  int state = 0;  // 0 in corso, 1 completato, 2 interrotto
+  int64_t received = 0;
+  int64_t total = 0;
+  bool canResume = false;
+  std::string profile;  // profilo utente proprietario del download
+  ComPtr<ICoreWebView2DownloadOperation> op;
+};
+std::vector<DownloadItem> g_downloads;
+int64_t g_nextDownloadId = 1;
+void NotifyDownloads() {
+  Json m = Json::MakeObj();
+  m.Set("type", Json::MakeStr("downloads"));
+  SendToUi(m);
+}
+void RefreshDownload(DownloadItem& d) {
+  if (!d.op) return;
+  INT64 v = 0;
+  if (SUCCEEDED(d.op->get_BytesReceived(&v))) d.received = v;
+  if (SUCCEEDED(d.op->get_TotalBytesToReceive(&v))) d.total = v;
+  COREWEBVIEW2_DOWNLOAD_STATE st;
+  if (SUCCEEDED(d.op->get_State(&st)))
+    d.state = st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED ? 1
+              : st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED ? 2 : 0;
+  BOOL cr = FALSE;
+  if (SUCCEEDED(d.op->get_CanResume(&cr))) d.canResume = cr != FALSE;
+}
+HRESULT OnDownloadStarting(ICoreWebView2DownloadStartingEventArgs* args,
+                           const std::string& profile = "") {
   if (!args) return S_OK;
   LPWSTR pathP = nullptr;
   std::wstring suggested;
@@ -1315,22 +2058,58 @@ HRESULT OnDownloadStarting(ICoreWebView2DownloadStartingEventArgs* args) {
     suggested = pathP;
     CoTaskMemFree(pathP);
   }
-  if (suggested.empty()) {
-    ComPtr<ICoreWebView2DownloadOperation> op;
-    if (SUCCEEDED(args->get_DownloadOperation(op.Out())) && op) {
-      LPWSTR uriP = nullptr;
-      if (SUCCEEDED(op->get_Uri(&uriP))) {
-        std::string uri = TakeCoString(uriP);
-        size_t q = uri.find_first_of("?#");
-        if (q != std::string::npos) uri = uri.substr(0, q);
-        size_t s = uri.find_last_of('/');
-        if (s != std::string::npos && s + 1 < uri.size())
-          suggested = Utf8ToWide(uri.substr(s + 1));
-      }
-    }
+  ComPtr<ICoreWebView2DownloadOperation> op;
+  args->get_DownloadOperation(op.Out());
+  std::string uri;
+  if (op) {
+    LPWSTR uriP = nullptr;
+    if (SUCCEEDED(op->get_Uri(&uriP))) uri = TakeCoString(uriP);
   }
-  args->put_ResultFilePath(UniqueDownloadPath(suggested).c_str());
+  if (suggested.empty() && !uri.empty()) {
+    std::string u = uri;
+    size_t q = u.find_first_of("?#");
+    if (q != std::string::npos) u = u.substr(0, q);
+    size_t sl = u.find_last_of('/');
+    if (sl != std::string::npos && sl + 1 < u.size())
+      suggested = Utf8ToWide(u.substr(sl + 1));
+  }
+  std::wstring finalPath = UniqueDownloadPath(suggested);
+  args->put_ResultFilePath(finalPath.c_str());
   args->put_Handled(TRUE);
+  DownloadItem d;
+  d.id = g_nextDownloadId++;
+  d.path = WideToUtf8(finalPath);
+  size_t sl = d.path.find_last_of("\\/");
+  d.name = sl == std::string::npos ? d.path : d.path.substr(sl + 1);
+  d.url = uri;
+  d.profile = profile;
+  d.op = op;
+  RefreshDownload(d);
+  const int64_t did = d.id;
+  g_downloads.insert(g_downloads.begin(), std::move(d));
+  if (g_downloads.size() > 60) g_downloads.resize(60);
+  if (op) {
+    EventRegistrationToken tok{};
+    auto* hb = MakeHandler<DownloadBytesHandler>(
+        [did](ICoreWebView2DownloadOperation*, IUnknown*) -> HRESULT {
+          for (auto& it : g_downloads)
+            if (it.id == did) { RefreshDownload(it); break; }
+          NotifyDownloads();
+          return S_OK;
+        });
+    op->add_BytesReceivedChanged(hb, &tok);
+    ReleaseHandler(hb);
+    auto* hs = MakeHandler<DownloadStateHandler>(
+        [did](ICoreWebView2DownloadOperation*, IUnknown*) -> HRESULT {
+          for (auto& it : g_downloads)
+            if (it.id == did) { RefreshDownload(it); break; }
+          NotifyDownloads();
+          return S_OK;
+        });
+    op->add_StateChanged(hs, &tok);
+    ReleaseHandler(hs);
+  }
+  NotifyDownloads();
   return S_OK;
 }
 
@@ -1349,7 +2128,7 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
           std::string url;
           if (a && SUCCEEDED(a->get_Uri(&uriP))) url = TakeCoString(uriP);
           std::shared_ptr<Tab> t = FindTab(id);
-          if (t && !url.empty()) t->url = url;
+          if (t && !url.empty()) { t->url = url; t->pageHost = HostOf(url); }
           Json m = TabEventBase(id, "loading");
           m.Set("url", Json::MakeStr(url));
           AddNavState(m, sender);
@@ -1364,7 +2143,7 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
         [id](ICoreWebView2* sender, ICoreWebView2SourceChangedEventArgs*) -> HRESULT {
           std::string url = SourceOf(sender);
           std::shared_ptr<Tab> t = FindTab(id);
-          if (t && !url.empty()) t->url = url;
+          if (t && !url.empty()) { t->url = url; t->pageHost = HostOf(url); }
           ApplyTabZoom(t);
           Json m = TabEventBase(id, "url");
           m.Set("url", Json::MakeStr(url));
@@ -1460,7 +2239,7 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
           if (sender) sender->get_ContainsFullScreenElement(&fs);
           std::shared_ptr<Tab> t = FindTab(id);
           if (t) t->fullscreen = (fs != FALSE);
-          if (id == g_activeTabId) LayoutTabs();
+          if (id == g_activeTabId) SetOsFullscreen(fs != FALSE);
           Json m = TabEventBase(id, "fullscreen");
           m.Set("fullscreen", Json::MakeBool(fs != FALSE));
           SendToUi(m);
@@ -1483,9 +2262,12 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
   // e' troppo vecchio per l'interfaccia, la funzione degrada senza crash.
   if (ComPtr<ICoreWebView2_4> web4 =
           QueryTo<ICoreWebView2_4>(web, IID_ICoreWebView2_4)) {
+    std::string downloadProfile = tab->incognito ? "\x01incognito"
+                                                 : tab->profile;
     auto* h = MakeHandler<DownloadHandler>(
-        [](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* a) -> HRESULT {
-          return OnDownloadStarting(a);
+        [downloadProfile](ICoreWebView2*,
+                          ICoreWebView2DownloadStartingEventArgs* a) -> HRESULT {
+          return OnDownloadStarting(a, downloadProfile);
         });
     web4->add_DownloadStarting(h, &tok);
     ReleaseHandler(h);
@@ -1511,8 +2293,11 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
   }
 }
 
-void CreateTab(int64_t id, const std::string& url, double zoom) {
-  if (id == 0 || !g_env) return;
+void CreateWebController(const std::shared_ptr<Tab>& tab);
+void CreateTab(int64_t id, const std::string& url, double zoom,
+               bool incognito = false, const std::string& profile = "",
+               bool muted = false) {
+  if (id == 0) return;
   std::shared_ptr<Tab> existing = FindTab(id);
   if (existing) {
     existing->zoom = zoom;
@@ -1528,13 +2313,22 @@ void CreateTab(int64_t id, const std::string& url, double zoom) {
   tab->url = url;
   tab->pendingUrl = url;
   tab->zoom = zoom > 0 ? zoom : 1.0;
+  tab->incognito = incognito;
+  tab->profile = profile;
+  tab->muted = muted;
   tab->container = CreateContainer();
   g_tabs[id] = tab;
-  LogLine("tab-create id=" + std::to_string((long long)id) + " url=" + url +
-          " container=" +
-          std::to_string((unsigned long long)(uintptr_t)tab->container));
+  LogLine("tab-create id=" + std::to_string((long long)id) + " url=" + url);
+  if (g_envReady && g_env) CreateWebController(tab);
+  else EnsureEnvironment();
+}
+void CreateWebController(const std::shared_ptr<Tab>& tab) {
+  if (!tab || tab->closed || tab->ctrl || tab->controllerRequested || !g_env)
+    return;
+  tab->controllerRequested = true;
   auto* h = MakeHandler<CtrlCompletedHandler>(
       [tab](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+        tab->controllerRequested = false;
         LogLine("tab controller completato id=" +
                 std::to_string((long long)tab->id) + " hr=" +
                 WideToUtf8(HrHex(hr)) + " ctrl=" + (ctrl ? "si" : "no"));
@@ -1544,35 +2338,62 @@ void CreateTab(int64_t id, const std::string& url, double zoom) {
           return S_OK;
         }
         tab->ctrl = ComPtr<ICoreWebView2Controller>(ctrl);
-        ctrl->AddRef();  // ComPtr non fa AddRef nel costruttore da puntatore
+        ctrl->AddRef();
         ComPtr<ICoreWebView2> web;
         if (FAILED(ctrl->get_CoreWebView2(web.Out())) || !web) {
           g_tabs.erase(tab->id);
           return S_OK;
         }
         tab->web = web;
-        ConfigureWebView(web.Get(), false);
+        ConfigureWebView(web.Get());
         AttachTabEvents(tab);
         AttachAccelerator(ctrl);
         if (tab->zoom > 0) ctrl->put_ZoomFactor(tab->zoom);
+        if (tab->muted) {
+          ComPtr<ICoreWebView2_8> web8 =
+              QueryTo<ICoreWebView2_8>(web.Get(), IID_ICoreWebView2_8);
+          if (web8) web8->put_IsMuted(TRUE);
+        }
         InjectShields(tab);
         LayoutTabs();
-        std::string target = tab->pendingUrl.empty()
-                                 ? "https://frabrowser.local/newtab.html"
-                                 : tab->pendingUrl;
+        std::string target = tab->pendingUrl.empty() ? tab->url : tab->pendingUrl;
         tab->pendingUrl.clear();
-        HRESULT navHr = web->Navigate(Utf8ToWide(target).c_str());
-        LogLine("tab Navigate id=" + std::to_string((long long)tab->id) +
-                " target=" + target + " hr=" + WideToUtf8(HrHex(navHr)));
+        if (!target.empty()) {
+          HRESULT navHr = web->Navigate(Utf8ToWide(target).c_str());
+          PerfMark("prima navigazione inviata");
+          LogLine("tab Navigate id=" + std::to_string((long long)tab->id) +
+                  " target=" + target + " hr=" + WideToUtf8(HrHex(navHr)));
+        }
         if (tab->id == g_activeTabId)
           ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        NativeDispatch([&] {
+          Json m = TabEventBase(tab->id, "controller-ready");
+          return m;
+        }());
         return S_OK;
       });
-  g_env->CreateCoreWebView2Controller(
-      tab->container ? tab->container : g_hwnd, h);
+  bool usedOptions = false;
+  if (tab->incognito || !tab->profile.empty()) {
+    ComPtr<ICoreWebView2Environment10> env10 =
+        QueryTo<ICoreWebView2Environment10>(g_env.Get(),
+                                            IID_ICoreWebView2Environment10);
+    ComPtr<ICoreWebView2ControllerOptions> opts;
+    if (env10 && SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(opts.Out())) &&
+        opts) {
+      if (!tab->profile.empty())
+        opts->put_ProfileName(Utf8ToWide(tab->profile).c_str());
+      opts->put_IsInPrivateModeEnabled(tab->incognito ? TRUE : FALSE);
+      usedOptions = SUCCEEDED(env10->CreateCoreWebView2ControllerWithOptions(
+          tab->container ? tab->container : g_hwnd, opts.Get(), h));
+    }
+  }
+  if (!usedOptions)
+    g_env->CreateCoreWebView2Controller(
+        tab->container ? tab->container : g_hwnd, h);
   ReleaseHandler(h);
 }
 void CloseTab(int64_t id) {
+  if (g_splitTabId == id) g_splitTabId = 0;
   std::shared_ptr<Tab> tab = FindTab(id);
   if (!tab) return;
   tab->closed = true;
@@ -1599,8 +2420,10 @@ void NavigateTab(int64_t id, const std::string& url) {
   std::shared_ptr<Tab> tab = FindTab(id);
   if (!tab || url.empty()) return;
   tab->url = url;
+  tab->pageHost = HostOf(url);
   LogLine("tab-navigate id=" + std::to_string((long long)id) + " url=" + url +
           " web=" + (tab->web ? "si" : "in attesa controller"));
+  ResumeTab(tab);
   if (tab->web)
     tab->web->Navigate(Utf8ToWide(url).c_str());
   else
@@ -1608,24 +2431,52 @@ void NavigateTab(int64_t id, const std::string& url) {
 }
 
 // --------------------------------------------------------------------- liste
-void LoadListCache() {
-  g_blockedDomains = BuiltinSet();
-  g_listInfo.count = (int64_t)g_blockedDomains.size();
-  g_listInfo.updated = 0;
-  g_listInfo.source = "incorporata";
+struct ListsResult;
+bool ParseListCache(DomainStore& outStore, int64_t& outUpdated) {
+  std::vector<std::string> domains;
+  domains.reserve(110000);
+  for (const char* d : kBuiltinDomains) domains.emplace_back(d);
+  outStore = DomainStore::Build(std::vector<std::string>(domains));
+  outUpdated = 0;
   std::string content;
-  if (!ReadFileBytes(g_listCache, content)) return;
-  Json cache;
-  if (!ParseJson(content, cache)) return;
-  const Json* domains = cache.Find("domains");
-  if (!domains || domains->type != Json::Arr || domains->arr.empty()) return;
-  for (const Json& d : domains->arr)
-    if (d.type == Json::Str && !d.str.empty())
-      g_blockedDomains.insert(ToLower(d.str));
-  g_listInfo.count = (int64_t)g_blockedDomains.size();
-  g_listInfo.updated = (int64_t)cache.GetNum("updated", 0);
-  g_listInfo.source = "EasyList + EasyPrivacy (cache)";
+  if (!ReadFileBytes(g_listCache, content) || content.empty()) return false;
+  // Parser veloce dedicato: niente DOM JSON per ~100k domini all'avvio.
+  // Formato nostro: {"updated":N,"domains":["a.it",...]}.
+  size_t up = content.find("\"updated\"");
+  if (up != std::string::npos) {
+    size_t colon = content.find(':', up);
+    if (colon != std::string::npos)
+      outUpdated = (int64_t)strtoll(content.c_str() + colon + 1,
+                                    nullptr, 10);
+  }
+  size_t pos = content.find("\"domains\"");
+  if (pos == std::string::npos) return false;
+  pos = content.find('[', pos);
+  if (pos == std::string::npos) return false;
+  size_t added = 0;
+  while (pos < content.size()) {
+    size_t q1 = content.find('"', pos);
+    if (q1 == std::string::npos) break;
+    size_t q2 = content.find('"', q1 + 1);
+    if (q2 == std::string::npos) break;
+    if (q2 > q1 + 1 && q2 - q1 < 256) {
+      domains.push_back(ToLower(content.substr(q1 + 1, q2 - q1 - 1)));
+      ++added;
+    }
+    pos = q2 + 1;
+    size_t bracket = content.find(']', q2);
+    size_t nextQuote = content.find('"', pos);
+    if (bracket != std::string::npos &&
+        (nextQuote == std::string::npos || bracket < nextQuote))
+      break;
+  }
+  if (added > 0) outStore = DomainStore::Build(std::move(domains));
+  return added > 0;
 }
+// Liste cache caricate DOPO la finestra visibile, su thread separato:
+// il parsing di ~100k domini non deve ritardare l'avvio (3.0.2).
+// Fino ad allora valgono i domini incorporati.
+void StartListCacheLoadAsync();  // definita dopo ListsResult
 // Riga EasyList "||dominio^..." -> dominio, come parseLine di main.js.
 void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set) {
   size_t b = raw.find_first_not_of(" \t\r");
@@ -1654,7 +2505,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/2.1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -1707,9 +2558,23 @@ bool FetchList(const wchar_t* host, const wchar_t* path,
 struct ListsResult {
   bool ok = false;
   std::string error;
-  std::unordered_set<std::string> domains;
+  DomainStore domains;
   int64_t updated = 0;
+  std::string source = "EasyList + EasyPrivacy";
 };
+void StartListCacheLoadAsync() {
+  std::thread([]() {
+    ListsResult* result = new ListsResult();
+    result->source = "EasyList + EasyPrivacy (cache)";
+    result->ok = ParseListCache(result->domains, result->updated);
+    if (!result->ok || !g_hwnd ||
+        !PostMessageW(g_hwnd, WM_APP_LISTS_DONE, 0, (LPARAM)result)) {
+      delete result;
+      return;
+    }
+    PerfMark("liste cache caricate (async)");
+  }).detach();
+}
 std::mutex g_listsMutex;
 std::vector<int64_t> g_pendingListReqIds;
 void StartListUpdate(bool force, bool hasReq, int64_t reqId) {
@@ -1742,7 +2607,7 @@ void StartListUpdate(bool force, bool hasReq, int64_t reqId) {
     result->error = error;
     if (ok) {
       result->updated = NowMs();
-      result->domains = set;
+      result->domains = DomainStore::BuildFromSet(set);
       // Cache su disco: solo domini non builtin, come la versione Electron.
       std::unordered_set<std::string> builtin = BuiltinSet();
       Json cache = Json::MakeObj();
@@ -1772,7 +2637,7 @@ void OnListsDone(ListsResult* result) {
     g_blockedDomains = std::move(result->domains);
     g_listInfo.count = (int64_t)g_blockedDomains.size();
     g_listInfo.updated = result->updated;
-    g_listInfo.source = "EasyList + EasyPrivacy";
+    g_listInfo.source = result->source;
   }
   if (reqIds.empty()) {
     if (result->ok) {
@@ -1809,18 +2674,12 @@ void SendClearDone(int64_t reqId, bool ok, const std::vector<std::string>& done,
   if (!ok && !error.empty()) m.Set("error", Json::MakeStr(error));
   SendToUi(m);
 }
-void ClearData(bool history, bool bookmarks, bool cookies, int64_t reqId) {
-  std::vector<std::string> done;
-  if (history) done.push_back("cronologia");
-  if (bookmarks) done.push_back("preferiti");
-  if (!cookies) {
-    SendClearDone(reqId, true, done, "");
-    return;
-  }
-  done.push_back("cookie e cache");
+void ClearBrowsingDataWithWeb(ICoreWebView2* web, int64_t reqId,
+                              const std::vector<std::string>& done,
+                              const std::function<void()>& after) {
   ComPtr<ICoreWebView2_13> web13 =
-      g_ui ? QueryTo<ICoreWebView2_13>(g_ui.Get(), IID_ICoreWebView2_13)
-           : ComPtr<ICoreWebView2_13>();
+      web ? QueryTo<ICoreWebView2_13>(web, IID_ICoreWebView2_13)
+          : ComPtr<ICoreWebView2_13>();
   ComPtr<ICoreWebView2Profile> profile;
   if (web13) web13->get_Profile(profile.Out());
   ComPtr<ICoreWebView2Profile2> profile2 =
@@ -1830,6 +2689,7 @@ void ClearData(bool history, bool bookmarks, bool cookies, int64_t reqId) {
   if (!profile2) {
     SendClearDone(reqId, false, done,
                   "profilo WebView2 non disponibile per cookie e cache");
+    if (after) after();
     return;
   }
   const COREWEBVIEW2_BROWSING_DATA_KINDS kinds =
@@ -1842,39 +2702,115 @@ void ClearData(bool history, bool bookmarks, bool cookies, int64_t reqId) {
           COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE |
           COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS);
   auto* h = MakeHandler<ClearDataHandler>(
-      [reqId, done](HRESULT hr) -> HRESULT {
+      [reqId, done, after](HRESULT hr) -> HRESULT {
         SendClearDone(reqId, SUCCEEDED(hr), done,
                       SUCCEEDED(hr) ? "" : "cancellazione cookie e cache fallita");
+        if (after) after();
         return S_OK;
       });
   HRESULT hr = profile2->ClearBrowsingData(kinds, h);
   ReleaseHandler(h);
-  if (FAILED(hr))
+  if (FAILED(hr)) {
     SendClearDone(reqId, false, done, "cancellazione cookie e cache fallita");
+    if (after) after();
+  }
 }
-
+struct PendingClear {
+  bool active = false;
+  int64_t reqId = 0;
+  std::vector<std::string> done;
+  std::string profile;  // profilo attivo al momento della richiesta
+};
+PendingClear g_pendingClear;
+void ClearData(bool history, bool bookmarks, bool cookies, int64_t reqId) {
+  std::vector<std::string> done;
+  if (history) done.push_back("cronologia");
+  if (bookmarks) done.push_back("preferiti");
+  if (!cookies) {
+    SendClearDone(reqId, true, done, "");
+    return;
+  }
+  done.push_back("cookie e cache");
+  for (auto& kv : g_tabs) {
+    if (kv.second->web && !kv.second->incognito &&
+        kv.second->profile == g_activeWebProfile) {
+      ClearBrowsingDataWithWeb(kv.second->web.Get(), reqId, done, nullptr);
+      return;
+    }
+  }
+  // Nessuna pagina web aperta: controller temporaneo solo per il profilo,
+  // chiuso subito dopo la cancellazione. La UI resta nativa.
+  g_pendingClear.active = true;
+  g_pendingClear.reqId = reqId;
+  g_pendingClear.done = done;
+  g_pendingClear.profile = g_activeWebProfile;
+  if (g_envReady && g_env) NativeEnvironmentReady();
+  else EnsureEnvironment();
+}
+void RunPendingClearIfAny() {
+  if (!g_pendingClear.active || !g_env) return;
+  for (auto& kv : g_tabs) {
+    if (kv.second->web && !kv.second->incognito &&
+        kv.second->profile == g_pendingClear.profile) {
+      PendingClear pc = g_pendingClear;
+      g_pendingClear.active = false;
+      ClearBrowsingDataWithWeb(kv.second->web.Get(), pc.reqId, pc.done,
+                               nullptr);
+      return;
+    }
+  }
+  PendingClear pc = g_pendingClear;
+  g_pendingClear.active = false;
+  HWND container = CreateContainer();
+  if (container) ShowWindow(container, SW_HIDE);
+  auto* h = MakeHandler<CtrlCompletedHandler>(
+      [pc, container](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
+        ComPtr<ICoreWebView2> web;
+        if (SUCCEEDED(hr) && ctrl) ctrl->get_CoreWebView2(web.Out());
+        auto cleanup = [ctrl, container]() {
+          if (ctrl) ctrl->Close();
+          if (container) DestroyWindow(container);
+        };
+        if (!web) {
+          SendClearDone(pc.reqId, false, pc.done,
+                        "profilo WebView2 non disponibile");
+          cleanup();
+          return S_OK;
+        }
+        ClearBrowsingDataWithWeb(web.Get(), pc.reqId, pc.done, cleanup);
+        return S_OK;
+      });
+  bool usedOptions = false;
+  if (!pc.profile.empty()) {
+    ComPtr<ICoreWebView2Environment10> env10 =
+        QueryTo<ICoreWebView2Environment10>(g_env.Get(),
+                                            IID_ICoreWebView2Environment10);
+    ComPtr<ICoreWebView2ControllerOptions> opts;
+    if (env10 &&
+        SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(opts.Out())) &&
+        opts) {
+      opts->put_ProfileName(Utf8ToWide(pc.profile).c_str());
+      opts->put_IsInPrivateModeEnabled(FALSE);
+      usedOptions = SUCCEEDED(env10->CreateCoreWebView2ControllerWithOptions(
+          container ? container : g_hwnd, opts.Get(), h));
+    }
+  }
+  if (!usedOptions)
+    g_env->CreateCoreWebView2Controller(container ? container : g_hwnd, h);
+  ReleaseHandler(h);
+}
 // ------------------------------------------------------------ bridge in arrivo
-void SendInit() {
-  Json m = Json::MakeObj();
-  m.Set("type", Json::MakeStr("init"));
-  std::string content;
-  Json data;
-  if (ReadFileBytes(g_dataFile, content) && ParseJson(content, data) &&
-      data.type == Json::Obj)
-    m.Set("data", std::move(data));
-  else
-    m.Set("data", Json());
-  m.Set("downloadPath", Json::MakeStr(WideToUtf8(g_downloadDir)));
-  m.Set("version", Json::MakeStr(kAppVersion));
-  m.Set("webview2Version", Json::MakeStr(g_webview2Version));
-  m.Set("listInfo", ListInfoJson());
-  PostToUiRaw(Utf8ToWide(ToJson(m)));
-}
 void Relaunch() {
   wchar_t exePath[MAX_PATH];
   DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
   if (n == 0 || n >= MAX_PATH) return;
-  std::wstring cmd = L"\"" + std::wstring(exePath) + L"\" --fb-relaunch";
+  // Dati salvati prima di spawnare il nuovo processo; il nuovo aspetta
+  // l'uscita vera di questo (PID in argomento) prima di aprire il
+  // profilo WebView2: niente profilo occupato, niente cookie persi.
+  NativeSaveDataNow();
+  std::wstring cmd = L"\"" + std::wstring(exePath) +
+                     L"\" --fb-relaunch=" +
+                     std::to_wstring(GetCurrentProcessId());
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
@@ -2013,7 +2949,7 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/2.1.0 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.4.5 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -2091,7 +3027,9 @@ HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
 
 void StartUpdateCheck(bool manual) {
   if (g_updateBusy.exchange(true)) {
-    LogLine("Updater: controllo gia in corso, ignorato");
+    LogLine("Updater: controllo gia in corso");
+    if (manual)
+      SetUpdateState("checking", "Controllo aggiornamenti già in corso su GitHub…", 0);
     return;
   }
   {
@@ -2101,18 +3039,43 @@ void StartUpdateCheck(bool manual) {
   }
   SetUpdateState("checking", "Controllo aggiornamenti su GitHub…", 0);
   std::thread([manual]() {
-    const std::string api =
-        "https://api.github.com/repos/superonepro/FraBrowser/releases/latest";
-    HttpsResult res = DownloadHttps(api, 2u * 1024 * 1024, nullptr);
-    if (!res.ok) {
-      SetUpdateState("error",
-                     "Controllo aggiornamenti fallito: " + res.error, 0);
-      g_updateBusy.store(false);
-      return;
-    }
+    // Latest + fallback lista release (3.0.5), cache-bust e log completo:
+    // mai un silenzioso "nessuna nuova versione" senza causa.
+    std::string bust = std::to_string((long long)time(nullptr));
+    const std::string urls[] = {
+        "https://api.github.com/repos/superonepro/FraBrowser/releases/latest?fra=" + bust,
+        "https://api.github.com/repos/superonepro/FraBrowser/releases?per_page=10&fra=" + bust};
     Json release;
-    if (!ParseJson(res.body, release) || release.type != Json::Obj) {
-      SetUpdateState("error", "Risposta GitHub non valida", 0);
+    std::string lastError;
+    bool got = false;
+    for (int attempt = 0; attempt < 2 && !got; ++attempt) {
+      HttpsResult res = DownloadHttps(urls[attempt], 2u * 1024 * 1024, nullptr);
+      LogLine("Updater: GET " + urls[attempt] + " status=" +
+              std::to_string(res.status) + " bytes=" +
+              std::to_string(res.body.size()) + " ok=" + (res.ok ? "1" : "0") +
+              (res.error.empty() ? "" : " error=" + res.error) +
+              " current=" + kAppVersion);
+      if (!res.ok) { lastError = res.error; continue; }
+      Json parsed;
+      if (!ParseJson(res.body, parsed)) { lastError = "JSON GitHub non valido"; continue; }
+      if (parsed.type == Json::Obj) { release = parsed; got = true; }
+      else if (parsed.type == Json::Arr) {
+        for (const Json& r : parsed.arr) {
+          if (r.type != Json::Obj) continue;
+          const Json* draft = r.Find("draft");
+          const Json* pre = r.Find("prerelease");
+          if ((draft && draft->type == Json::Bool && draft->b) ||
+              (pre && pre->type == Json::Bool && pre->b)) continue;
+          release = r; got = true; break;
+        }
+        if (!got) lastError = "nessuna release pubblica nella lista GitHub";
+      } else lastError = "risposta GitHub non valida";
+    }
+    if (!got) {
+      SetUpdateState("error",
+                     "Controllo aggiornamenti fallito: " + lastError +
+                         ". Riprova o scarica lo zip da GitHub Releases.",
+                     0);
       g_updateBusy.store(false);
       return;
     }
@@ -2132,6 +3095,9 @@ void StartUpdateCheck(bool manual) {
         }
       }
     }
+    LogLine("Updater: tag=" + tag + " latest=" + latest +
+            " asset=" + (assetUrl.empty() ? std::string("(manca)") : assetUrl) +
+            " assetSize=" + std::to_string(assetSize));
     {
       std::lock_guard<std::mutex> lock(g_updateMutex);
       g_update.latest = latest;
@@ -2143,8 +3109,8 @@ void StartUpdateCheck(bool manual) {
       SetUpdateState("error", "Versione release GitHub non valida: " + tag, 0);
     } else if (CompareVersions(latest, kAppVersion) <= 0) {
       SetUpdateState("uptodate",
-                     std::string("FraBrowser è aggiornato (versione ") +
-                         kAppVersion + ")",
+                     std::string("FraBrowser è aggiornato: hai v") +
+                         kAppVersion + ", GitHub latest v" + latest,
                      100);
     } else if (assetUrl.empty()) {
       SetUpdateState("error",
@@ -2245,6 +3211,39 @@ void StartUpdateInstall() {
       fail("Percorso exe corrente non trovato");
       return;
     }
+    // Backup pre-update (3.0.7): dati JSON copiati, profilo WebView2
+    // solo verificato e registrato nel manifest, MAI cancellato o
+    // svuotato. Se il backup dati fallisce, update annullato.
+    {
+      std::wstring backupDir = g_baseDir + L"\\backup";
+      EnsureDir(backupDir);
+      if (FileExists(g_dataFile)) {
+        std::wstring dataBackup =
+            backupDir + L"\\frabrowser-data-before-v" +
+            Utf8ToWide(latest) + L".json";
+        if (!CopyFileW(g_dataFile.c_str(), dataBackup.c_str(), FALSE)) {
+          fail("Backup dati pre-aggiornamento fallito (GetLastError=" +
+               std::to_string(GetLastError()) +
+               "): aggiornamento annullato, cookie e dati intatti");
+          return;
+        }
+        LogLineW(L"Updater: backup dati in " + dataBackup);
+      }
+      Json manifest = Json::MakeObj();
+      manifest.Set("fromVersion", Json::MakeStr(kAppVersion));
+      manifest.Set("toVersion", Json::MakeStr(latest));
+      manifest.Set("exePath", Json::MakeStr(WideToUtf8(exePath)));
+      manifest.Set("baseDir", Json::MakeStr(WideToUtf8(g_baseDir)));
+      manifest.Set("profileDir", Json::MakeStr(WideToUtf8(g_profileDir)));
+      manifest.Set("cookieBytes",
+                   Json::MakeNum((double)ProfileCookieBytes(g_profileDir)));
+      manifest.Set("dataFile", Json::MakeStr(WideToUtf8(g_dataFile)));
+      WriteFileAtomic(backupDir + L"\\update-backup.json",
+                      ToJson(manifest));
+      LogLine("Updater: profilo preservato " + WideToUtf8(g_profileDir) +
+              " cookieBytes=" +
+              std::to_string(ProfileCookieBytes(g_profileDir)));
+    }
     std::wstring updateDir = g_baseDir + L"\\update";
     EnsureDir(updateDir);
     std::wstring staged = updateDir + L"\\FraBrowser.exe.new";
@@ -2265,6 +3264,8 @@ void StartUpdateInstall() {
       return;
     }
     bool copied = CopyFileW(staged.c_str(), exePath.c_str(), FALSE) != FALSE;
+    if (copied && FileSizeOf(exePath) != (int64_t)exeBytes.size())
+      copied = false;
     if (!copied) {
       DWORD err = GetLastError();
       // Rollback: rimetti il vecchio exe al suo posto.
@@ -2283,138 +3284,2181 @@ void StartUpdateInstall() {
   }).detach();
 }
 
-void HandleUiMessage(const Json& msg) {
-  const std::string type = msg.GetStr("type");
-  if (type.rfind("tab-", 0) == 0 || type == "layout" || type == "ready")
-    LogLine("bridge UI->nativo: " + type +
-            " id=" + std::to_string((long long)msg.GetNum("id", 0)));
-  const int64_t id = (int64_t)msg.GetNum("id", 0);
-  if (type == "ready") {
-    if (g_uiReady) return;
-    g_uiReady = true;
-    SendInit();
-    std::vector<std::wstring> queued;
-    queued.swap(g_uiQueue);
-    for (const std::wstring& w : queued) PostToUiRaw(w);
-  } else if (type == "layout") {
-    g_layoutTop = msg.GetNum("top", 0);
-    g_layoutPanel = msg.GetNum("panel", 0);
-    LayoutTabs();
-  } else if (type == "tab-create") {
-    CreateTab(id, msg.GetStr("url"), msg.GetNum("zoom", 1.0));
-  } else if (type == "tab-navigate") {
-    NavigateTab(id, msg.GetStr("url"));
-  } else if (type == "tab-close") {
-    CloseTab(id);
-  } else if (type == "tab-activate") {
-    ActivateTab(id);
-  } else if (type == "tab-back") {
-    std::shared_ptr<Tab> t = FindTab(id);
-    if (t && t->web) t->web->GoBack();
-  } else if (type == "tab-forward") {
-    std::shared_ptr<Tab> t = FindTab(id);
-    if (t && t->web) t->web->GoForward();
-  } else if (type == "tab-reload") {
-    std::shared_ptr<Tab> t = FindTab(id);
-    if (t && t->web) t->web->Reload();
-  } else if (type == "tab-zoom") {
-    std::shared_ptr<Tab> t = FindTab(id);
-    double zoom = msg.GetNum("zoom", 1.0);
-    if (t && zoom > 0) {
-      t->zoom = zoom;
-      if (t->ctrl) t->ctrl->put_ZoomFactor(zoom);
-    }
-  } else if (type == "save-data") {
-    const Json* json = msg.Find("json");
-    if (json && json->type == Json::Str) {
-      Json check;
-      if (ParseJson(json->str, check)) WriteFileAtomic(g_dataFile, json->str);
-    }
-  } else if (type == "settings-sync") {
-    if (const Json* s = msg.Find("settings")) ApplySettingsJson(*s);
-    if (const Json* w = msg.Find("whitelist")) ApplyWhitelistJson(*w);
-    ReinjectShieldsAll();
-  } else if (type == "update-check") {
-    StartUpdateCheck(msg.GetBool("manual", true));
-  } else if (type == "update-install") {
-    StartUpdateInstall();
-  } else if (type == "update-lists") {
-    StartListUpdate(true, true, (int64_t)msg.GetNum("reqId", 0));
-  } else if (type == "clear-data") {
-    ClearData(msg.GetBool("history", false), msg.GetBool("bookmarks", false),
-              msg.GetBool("cookies", false),
-              (int64_t)msg.GetNum("reqId", 0));
-  } else if (type == "open-downloads") {
-    EnsureDir(g_downloadDir);
-    ShellExecuteW(g_hwnd, L"open", g_downloadDir.c_str(), nullptr, nullptr,
-                  SW_SHOWNORMAL);
-  } else if (type == "relaunch") {
-    Relaunch();
-  }
+
+// ------------------------------------------------------------ azioni pagina (3.1.2)
+std::shared_ptr<Tab> ActiveBackendTab() { return FindTab(g_activeTabId); }
+std::wstring SafeFileStem(const std::string& title, const std::string& url) {
+  std::string base = title.empty() ? HostOf(url) : title;
+  std::wstring w = Utf8ToWide(base);
+  for (wchar_t& c : w)
+    if (c < 32 || wcschr(L"<>:\"/\\|?*", c)) c = L'_';
+  if (w.size() > 60) w.resize(60);
+  while (!w.empty() && (w.back() == L' ' || w.back() == L'.')) w.pop_back();
+  return w.empty() ? L"pagina" : w;
 }
-void CreateUiController() {
-  if (!g_uiContainer) g_uiContainer = CreateContainer();
-  auto* h = MakeHandler<CtrlCompletedHandler>(
-      [](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
-        if (FAILED(hr) || !ctrl) {
-          SetErrorDetail(L"CreateCoreWebView2Controller fallita, HRESULT " +
-                         HrHex(hr));
-          std::wstring text =
-              L"Impossibile avviare WebView2 (codice " + HrHex(hr) +
-              L").\n\nDettagli nel log:\n" + g_logFile +
-              L"\n\nMandami quel file log.txt e correggo.";
-          MessageBoxW(g_hwnd, text.c_str(), L"FraBrowser",
-                      MB_OK | MB_ICONERROR);
-          if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
-          return S_OK;
-        }
-        ctrl->AddRef();
-        g_uiCtrl = ComPtr<ICoreWebView2Controller>(ctrl);
-        ComPtr<ICoreWebView2> web;
-        if (FAILED(ctrl->get_CoreWebView2(web.Out())) || !web) return S_OK;
-        g_ui = web;
-        ConfigureWebView(web.Get(), true);
-        AttachAccelerator(ctrl);
-        EventRegistrationToken tok{};
-        auto* mh = MakeHandler<WebMessageHandler>(
-            [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a)
-                -> HRESULT {
-              LPWSTR jsonP = nullptr;
-              if (!a || FAILED(a->get_WebMessageAsJson(&jsonP))) return S_OK;
-              std::string text = TakeCoString(jsonP);
-              Json msg;
-              if (ParseJson(text, msg)) HandleUiMessage(msg);
-              return S_OK;
-            });
-        web->add_WebMessageReceived(mh, &tok);
-        ReleaseHandler(mh);
-        auto* nh = MakeHandler<NewWindowHandler>(
-            [](ICoreWebView2*,
-               ICoreWebView2NewWindowRequestedEventArgs* a) -> HRESULT {
-              LPWSTR uriP = nullptr;
-              std::string url;
-              if (a && SUCCEEDED(a->get_Uri(&uriP))) url = TakeCoString(uriP);
-              if (a) a->put_Handled(TRUE);
-              Json m = TabEventBase(0, "new-window");
-              m.Set("url", Json::MakeStr(url));
-              SendToUi(m);
-              return S_OK;
-            });
-        web->add_NewWindowRequested(nh, &tok);
-        ReleaseHandler(nh);
-        LayoutTabs();
-        web->Navigate(L"https://frabrowser.local/index.html");
-        ctrl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+void ToastToUi(const std::string& title, const std::string& body) {
+  Json m = Json::MakeObj();
+  m.Set("type", Json::MakeStr("toast"));
+  m.Set("title", Json::MakeStr(title));
+  m.Set("body", Json::MakeStr(body));
+  SendToUi(m);
+}
+void PrintActivePage() {
+  auto t = ActiveBackendTab();
+  if (!t || !t->web) return;
+  ComPtr<ICoreWebView2_16> web16 =
+      QueryTo<ICoreWebView2_16>(t->web.Get(), IID_ICoreWebView2_16);
+  if (web16)
+    web16->ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
+  else
+    t->web->ExecuteScript(L"window.print();", nullptr);
+}
+void SavePdfActive(const std::string& title) {
+  auto t = ActiveBackendTab();
+  if (!t || !t->web) return;
+  ComPtr<ICoreWebView2_7> web7 =
+      QueryTo<ICoreWebView2_7>(t->web.Get(), IID_ICoreWebView2_7);
+  if (!web7) { ToastToUi("PDF non disponibile", "Runtime WebView2 troppo vecchio."); return; }
+  std::wstring path = UniqueDownloadPath(SafeFileStem(title, t->url) + L".pdf");
+  std::string pathUtf8 = WideToUtf8(path);
+  auto* h = MakeHandler<PrintToPdfHandler>(
+      [pathUtf8](HRESULT hr, BOOL ok) -> HRESULT {
+        ToastToUi(SUCCEEDED(hr) && ok ? "PDF salvato" : "PDF non riuscito",
+                  pathUtf8);
         return S_OK;
       });
-  g_env->CreateCoreWebView2Controller(
-      g_uiContainer ? g_uiContainer : g_hwnd, h);
+  web7->PrintToPdf(path.c_str(), nullptr, h);
   ReleaseHandler(h);
 }
+void ScreenshotActive(const std::string& title) {
+  auto t = ActiveBackendTab();
+  if (!t || !t->web) return;
+  std::wstring path = UniqueDownloadPath(SafeFileStem(title, t->url) + L".png");
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    ToastToUi("Screenshot non riuscito", WideToUtf8(path));
+    return;
+  }
+  IStream* stream = nullptr;
+  if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || !stream) {
+    CloseHandle(file);
+    return;
+  }
+  std::string pathUtf8 = WideToUtf8(path);
+  auto* h = MakeHandler<CapturePreviewHandler>(
+      [stream, file, pathUtf8](HRESULT hr) -> HRESULT {
+        bool ok = false;
+        if (SUCCEEDED(hr)) {
+          LARGE_INTEGER zero{};
+          ULARGE_INTEGER size{};
+          stream->Seek(zero, STREAM_SEEK_END, &size);
+          stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+          std::string data;
+          data.resize((size_t)size.QuadPart);
+          ULONG read = 0;
+          if (data.empty() ||
+              SUCCEEDED(stream->Read(&data[0], (ULONG)data.size(), &read))) {
+            DWORD wrote = 0;
+            ok = WriteFile(file, data.data(), read, &wrote, nullptr) &&
+                 wrote == read && read > 0;
+          }
+        }
+        stream->Release();
+        CloseHandle(file);
+        ToastToUi(ok ? "Screenshot salvato" : "Screenshot non riuscito",
+                  pathUtf8);
+        return S_OK;
+      });
+  HRESULT hr = t->web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                                      stream, h);
+  ReleaseHandler(h);
+  if (FAILED(hr)) {
+    stream->Release();
+    CloseHandle(file);
+    ToastToUi("Screenshot non riuscito", pathUtf8);
+  }
+}
+void SavePageActive(const std::string& title) {
+  auto t = ActiveBackendTab();
+  if (!t || !t->web) return;
+  std::wstring path = UniqueDownloadPath(SafeFileStem(title, t->url) + L".html");
+  std::string pathUtf8 = WideToUtf8(path);
+  auto* h = MakeHandler<ExecuteScriptHandler>(
+      [path, pathUtf8](HRESULT hr, LPCWSTR result) -> HRESULT {
+        bool ok = false;
+        if (SUCCEEDED(hr) && result) {
+          Json parsed;
+          if (ParseJson(WideToUtf8(result), parsed) &&
+              parsed.type == Json::Str)
+            ok = WriteFileBytes(path, parsed.str.data(), parsed.str.size());
+        }
+        ToastToUi(ok ? "Pagina salvata" : "Salvataggio non riuscito", pathUtf8);
+        return S_OK;
+      });
+  t->web->ExecuteScript(
+      L"('<!DOCTYPE html>\\n'+document.documentElement.outerHTML)", h);
+  ReleaseHandler(h);
+}
+void ExecOnActive(const std::wstring& js) {
+  auto t = ActiveBackendTab();
+  if (t && t->web) t->web->ExecuteScript(js.c_str(), nullptr);
+}
+void SetTabMuted(int64_t id, bool muted) {
+  auto t = FindTab(id);
+  if (!t) return;
+  t->muted = muted;
+  if (t->web) {
+    ComPtr<ICoreWebView2_8> web8 =
+        QueryTo<ICoreWebView2_8>(t->web.Get(), IID_ICoreWebView2_8);
+    if (web8) web8->put_IsMuted(muted ? TRUE : FALSE);
+  }
+}
+void OpenDevToolsActive() {
+  auto t = ActiveBackendTab();
+  if (t && t->web) t->web->OpenDevToolsWindow();
+}
+void ReconfigureAllWebViews() {
+  for (auto& kv : g_tabs)
+    if (kv.second->web) ConfigureWebView(kv.second->web.Get());
+}
+// Trova in pagina: API nativa Find (evidenzia + conteggio), fallback JS.
+struct FindState {
+  ComPtr<ICoreWebView2Find> find;
+  std::string term;
+};
+FindState g_findState;
+void SendFindCount() {
+  Json m = Json::MakeObj();
+  m.Set("type", Json::MakeStr("find-count"));
+  int count = -1, index = -1;
+  if (g_findState.find) {
+    INT32 v = -1;
+    if (SUCCEEDED(g_findState.find->get_MatchCount(&v))) count = v;
+    if (SUCCEEDED(g_findState.find->get_ActiveMatchIndex(&v))) index = v;
+  }
+  m.Set("count", Json::MakeNum(count));
+  m.Set("index", Json::MakeNum(index));
+  SendToUi(m);
+}
+void FindInPage(const std::string& term, bool next, bool previous) {
+  auto t = ActiveBackendTab();
+  if (!t || !t->web || term.empty()) return;
+  if (g_findState.find && g_findState.term == term) {
+    if (previous) g_findState.find->FindPrevious();
+    else if (next) g_findState.find->FindNext();
+    SendFindCount();
+    return;
+  }
+  ComPtr<ICoreWebView2_28> web28 =
+      QueryTo<ICoreWebView2_28>(t->web.Get(), IID_ICoreWebView2_28);
+  ComPtr<ICoreWebView2Environment15> env15 =
+      g_env ? QueryTo<ICoreWebView2Environment15>(
+                  g_env.Get(), IID_ICoreWebView2Environment15)
+            : ComPtr<ICoreWebView2Environment15>();
+  if (!web28 || !env15) {
+    // Fallback: window.find del browser.
+    std::string js = "window.find(" + ToJson(Json::MakeStr(term)) +
+                     ",false," + (previous ? "true" : "false") + ",true)";
+    ExecOnActive(Utf8ToWide(js));
+    return;
+  }
+  ComPtr<ICoreWebView2Find> find;
+  ComPtr<ICoreWebView2FindOptions> opts;
+  if (FAILED(web28->get_Find(find.Out())) || !find ||
+      FAILED(env15->CreateFindOptions(opts.Out())) || !opts)
+    return;
+  opts->put_FindTerm(Utf8ToWide(term).c_str());
+  opts->put_ShouldHighlightAllMatches(TRUE);
+  opts->put_SuppressDefaultFindDialog(TRUE);
+  if (g_findState.find) g_findState.find->Stop();
+  g_findState.find = find;
+  g_findState.term = term;
+  EventRegistrationToken tok{};
+  auto* hc = MakeHandler<FindCountHandler>(
+      [](ICoreWebView2Find*, IUnknown*) -> HRESULT {
+        SendFindCount();
+        return S_OK;
+      });
+  find->add_MatchCountChanged(hc, &tok);
+  ReleaseHandler(hc);
+  auto* hi = MakeHandler<FindIndexHandler>(
+      [](ICoreWebView2Find*, IUnknown*) -> HRESULT {
+        SendFindCount();
+        return S_OK;
+      });
+  find->add_ActiveMatchIndexChanged(hi, &tok);
+  ReleaseHandler(hi);
+  auto* hs = MakeHandler<FindStartHandler>(
+      [](HRESULT) -> HRESULT {
+        SendFindCount();
+        return S_OK;
+      });
+  find->Start(opts.Get(), hs);
+  ReleaseHandler(hs);
+}
+void StopFindInPage() {
+  if (g_findState.find) g_findState.find->Stop();
+  g_findState.find.Reset();
+  g_findState.term.clear();
+}
+// ------------------------------------------------------------- estensioni
+// Cartelle unpacked (manifest.json) + Chrome Web Store (3.2.1): scarica
+// il CRX ufficiale da Google (solo HTTPS, redirect solo su host Google),
+// verifica header CRX/ID/manifest/percorsi zip, chiede conferma con i
+// permessi dichiarati, estrae in una cartella versionata NUOVA sotto
+// %LOCALAPPDATA%\FraBrowser\Extensions\<id>\<versione> e la registra con
+// AddBrowserExtension. WebView2 NON copia il contenuto nel profilo:
+// modificare una cartella già installata puo' far rimuovere
+// l'estensione, quindi aggiornamento = nuova cartella + Add (stesso ID:
+// resta l'ultima aggiunta), mai modifiche in-place; la vecchia cartella
+// si cancella solo dopo l'Add riuscito. Metadata locale in
+// Extensions\installed.json (fonte, versione, cartella, profilo).
+// Limiti onesti: niente firma CRX verificata da FraBrowser (integrita'
+// da HTTPS Google + confronto ID + conferma utente), niente
+// aggiornamenti automatici, pulsante/badge/popup/side-panel
+// dell'estensione possono non avere un punto di accesso in FraBrowser,
+// non tutte le API chrome.* sono supportate da WebView2.
+const std::wstring& TrW(const std::wstring& text);  // definita in i18n.inc
+
+struct ExtensionItem {
+  std::string id;
+  std::string name;
+  std::string version;
+  std::string source;  // "webstore", "folder" o "" (solo profilo)
+  bool enabled = true;
+  bool inProfile = false;
+  bool hasPopup = false;
+  ComPtr<ICoreWebView2BrowserExtension> ext;
+};
+std::vector<ExtensionItem> g_extensions;
+std::string g_extensionMsg;
+bool g_extensionBusy = false;       // download/conferma/install in corso
+bool g_extensionModalOpen = false;  // MessageBox conferma: pannello resta
+bool g_extensionsPanelOpen = false;  // evita controller temporaneo inutile
+std::atomic<bool> g_extBusy{false};
+bool g_envExtensionsEnabled = false;  // valore alla creazione environment
+
+ComPtr<ICoreWebView2Profile7> ActiveProfile7() {
+  auto t = ActiveBackendTab();
+  if (!t || !t->web) return ComPtr<ICoreWebView2Profile7>();
+  ComPtr<ICoreWebView2_13> web13 =
+      QueryTo<ICoreWebView2_13>(t->web.Get(), IID_ICoreWebView2_13);
+  ComPtr<ICoreWebView2Profile> profile;
+  if (web13) web13->get_Profile(profile.Out());
+  if (!profile) return ComPtr<ICoreWebView2Profile7>();
+  return QueryTo<ICoreWebView2Profile7>(profile.Get(),
+                                        IID_ICoreWebView2Profile7);
+}
+struct ExtContext {
+  ComPtr<ICoreWebView2Profile7> profile;
+  std::string profileName;  // "" = principale
+  int64_t tabId = 0;
+  bool incognito = false;
+  bool hasTab = false;
+};
+ExtContext CurrentExtContext() {
+  ExtContext ctx;
+  auto t = ActiveBackendTab();
+  if (t && t->web) {
+    ctx.hasTab = true;
+    ctx.tabId = t->id;
+    ctx.profileName = t->profile;
+    ctx.incognito = t->incognito;
+    // Solo la scheda del profilo utente attivo: una vecchia scheda di
+    // un altro profilo WebView2 non deve ricevere le estensioni.
+    if (!t->incognito && t->profile == g_activeWebProfile)
+      ctx.profile = ActiveProfile7();
+  }
+  return ctx;
+}
+// True se installare ora puo' funzionare: impostazione attiva E
+// environment nato con le estensioni attive (altrimenti serve riavvio).
+bool ExtensionsReadyForInstall() {
+  return g_settings.extensions && g_envExtensionsEnabled;
+}
+// Controller nascosto solo per ottenere ICoreWebView2Profile7 quando
+// l'utente installa da Nuova scheda/Impostazioni (nessuna pagina web
+// aperta). Senza questo, l'installazione falliva con un messaggio che
+// poteva restare nascosto dietro l'esito della ricerca: fail silenzioso.
+struct ExtProfileHost {
+  ComPtr<ICoreWebView2Controller> ctrl;
+  HWND container = nullptr;
+  std::string profileName;
+};
+std::unique_ptr<ExtProfileHost> g_extProfileHost;
+bool g_extProfileHostCreating = false;
+std::string g_extProfileHostCreatingFor;
+std::vector<std::pair<std::string, std::function<void(ExtContext)>>>
+    g_extProfileWaiters;
+void CloseExtProfileHost() {
+  if (!g_extProfileHost) return;
+  LogLine("Estensioni: chiusura controller profilo temporaneo");
+  if (g_extProfileHost->ctrl) g_extProfileHost->ctrl->Close();
+  if (g_extProfileHost->container)
+    DestroyWindow(g_extProfileHost->container);
+  g_extProfileHost.reset();
+}
+ExtContext ExtHostContext() {
+  ExtContext ctx;
+  if (!g_extProfileHost || !g_extProfileHost->ctrl) return ctx;
+  ComPtr<ICoreWebView2> web;
+  g_extProfileHost->ctrl->get_CoreWebView2(web.Out());
+  if (!web) return ctx;
+  ComPtr<ICoreWebView2_13> web13 =
+      QueryTo<ICoreWebView2_13>(web.Get(), IID_ICoreWebView2_13);
+  ComPtr<ICoreWebView2Profile> profile;
+  if (web13) web13->get_Profile(profile.Out());
+  if (!profile) return ctx;
+  ctx.profile = QueryTo<ICoreWebView2Profile7>(
+      profile.Get(), IID_ICoreWebView2Profile7);
+  ctx.profileName = g_extProfileHost->profileName;
+  ctx.hasTab = false;
+  return ctx;
+}
+void RunExtProfileWaiters() {
+  auto waiters = std::move(g_extProfileWaiters);
+  g_extProfileWaiters.clear();
+  for (auto& waiter : waiters) {
+    ExtContext ctx = CurrentExtContext();
+    if (!ctx.profile && !ctx.incognito &&
+        waiter.first == g_activeWebProfile)
+      ctx = ExtHostContext();
+    waiter.second(ctx);
+  }
+}
+void WithExtProfile(
+    const std::string& profileName,
+    std::function<void(ExtContext)> callback) {
+  ExtContext ctx = CurrentExtContext();
+  if (ctx.incognito || (ctx.profile && ctx.profileName == profileName)) {
+    callback(ctx);
+    return;
+  }
+  if (g_extProfileHost &&
+      g_extProfileHost->profileName == profileName) {
+    ExtContext host = ExtHostContext();
+    if (host.profile) {
+      callback(host);
+      return;
+    }
+    CloseExtProfileHost();
+  }
+  g_extProfileWaiters.push_back({profileName, std::move(callback)});
+  if (g_extProfileHostCreating) return;
+  if (!g_envReady || !g_env) {
+    LogLine("Estensioni: environment non pronto, richiesta in attesa");
+    EnsureEnvironment();
+    return;
+  }
+  g_extProfileHostCreating = true;
+  g_extProfileHostCreatingFor = profileName;
+  HWND container = CreateContainer();
+  if (container) ShowWindow(container, SW_HIDE);
+  LogLine("Estensioni: creo controller profilo temporaneo per " +
+          (profileName.empty() ? std::string("principale") : profileName));
+  auto* h = MakeHandler<CtrlCompletedHandler>(
+      [container, profileName](HRESULT hr,
+                               ICoreWebView2Controller* ctrl) -> HRESULT {
+        g_extProfileHostCreating = false;
+        g_extProfileHostCreatingFor.clear();
+        if (SUCCEEDED(hr) && ctrl) {
+          auto host = std::make_unique<ExtProfileHost>();
+          host->ctrl = ComPtr<ICoreWebView2Controller>(ctrl);
+          ctrl->AddRef();
+          host->container = container;
+          host->profileName = profileName;
+          g_extProfileHost = std::move(host);
+          LogLine("Estensioni: profilo temporaneo pronto");
+        } else {
+          LogLine("Estensioni: controller profilo temporaneo fallito hr=" +
+                  WideToUtf8(HrHex(hr)));
+          if (container) DestroyWindow(container);
+        }
+        RunExtProfileWaiters();
+        return S_OK;
+      });
+  bool usedOptions = false;
+  ComPtr<ICoreWebView2Environment10> env10 =
+      QueryTo<ICoreWebView2Environment10>(g_env.Get(),
+                                          IID_ICoreWebView2Environment10);
+  ComPtr<ICoreWebView2ControllerOptions> opts;
+  if (env10 &&
+      SUCCEEDED(env10->CreateCoreWebView2ControllerOptions(opts.Out())) &&
+      opts) {
+    opts->put_ProfileName(Utf8ToWide(profileName).c_str());
+    opts->put_IsInPrivateModeEnabled(FALSE);
+    usedOptions = SUCCEEDED(env10->CreateCoreWebView2ControllerWithOptions(
+        container ? container : g_hwnd, opts.Get(), h));
+  }
+  if (!usedOptions) {
+    HRESULT hr = g_env->CreateCoreWebView2Controller(
+        container ? container : g_hwnd, h);
+    if (FAILED(hr)) {
+      g_extProfileHostCreating = false;
+      LogLine("Estensioni: creazione controller fallita hr=" +
+              WideToUtf8(HrHex(hr)));
+      if (container) DestroyWindow(container);
+      RunExtProfileWaiters();
+    }
+  }
+  ReleaseHandler(h);
+}
+void RunPendingExtProfileHosts() {
+  if (g_extProfileWaiters.empty() || g_extProfileHostCreating) return;
+  auto waiters = std::move(g_extProfileWaiters);
+  g_extProfileWaiters.clear();
+  for (auto& waiter : waiters)
+    WithExtProfile(waiter.first, std::move(waiter.second));
+}
+
+std::wstring ExtensionsDir() { return g_baseDir + L"\\Extensions"; }
+std::wstring ExtMetadataPath() {
+  return ExtensionsDir() + L"\\installed.json";
+}
+bool DeleteTree(const std::wstring& path) {
+  DWORD attrs = GetFileAttributesW(LongPathW(path).c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) return true;  // già assente
+  if (!(attrs & FILE_ATTRIBUTE_DIRECTORY))
+    return DeleteFileW(LongPathW(path).c_str()) != FALSE;
+  bool ok = true;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW(LongPathW(path + L"\\*").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      std::wstring name = fd.cFileName;
+      if (name == L"." || name == L"..") continue;
+      if (!DeleteTree(path + L"\\" + name)) ok = false;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  if (!RemoveDirectoryW(LongPathW(path).c_str())) ok = false;
+  return ok;
+}
+
+struct ExtMetadata {
+  std::string id;
+  std::string name;
+  std::string version;
+  std::string source;   // webstore | folder
+  std::string folder;   // webstore: relativo "id/versione"; folder: assoluto
+  std::string profile;  // "" = principale
+  bool hasPopup = false;
+  std::vector<std::string> permissions;
+  std::vector<std::string> hostPermissions;
+};
+std::vector<ExtMetadata> LoadExtMetadata() {
+  std::vector<ExtMetadata> out;
+  std::string text;
+  Json root;
+  if (!ReadFileBytes(ExtMetadataPath(), text) || !ParseJson(text, root))
+    return out;
+  const Json* arr = root.Find("extensions");
+  if (!arr || arr->type != Json::Arr) return out;
+  for (const Json& e : arr->arr) {
+    if (e.type != Json::Obj) continue;
+    ExtMetadata m;
+    m.id = e.GetStr("id");
+    m.name = e.GetStr("name");
+    m.version = e.GetStr("version");
+    m.source = e.GetStr("source");
+    m.folder = e.GetStr("folder");
+    m.profile = e.GetStr("profile");
+    m.hasPopup = e.GetBool("hasPopup", false);
+    auto readArr = [&e](const char* key, std::vector<std::string>& dst) {
+      const Json* a = e.Find(key);
+      if (a && a->type == Json::Arr)
+        for (const Json& v : a->arr)
+          if (v.type == Json::Str) dst.push_back(v.str);
+    };
+    readArr("permissions", m.permissions);
+    readArr("hostPermissions", m.hostPermissions);
+    if (!m.id.empty()) out.push_back(std::move(m));
+  }
+  return out;
+}
+bool SaveExtMetadata(const std::vector<ExtMetadata>& list) {
+  EnsureDir(ExtensionsDir());
+  Json root = Json::MakeObj();
+  Json arr = Json::MakeArr();
+  for (const ExtMetadata& m : list) {
+    Json e = Json::MakeObj();
+    e.Set("id", Json::MakeStr(m.id));
+    e.Set("name", Json::MakeStr(m.name));
+    e.Set("version", Json::MakeStr(m.version));
+    e.Set("source", Json::MakeStr(m.source));
+    e.Set("folder", Json::MakeStr(m.folder));
+    e.Set("profile", Json::MakeStr(m.profile));
+    e.Set("hasPopup", Json::MakeBool(m.hasPopup));
+    Json perms = Json::MakeArr();
+    for (const std::string& p : m.permissions)
+      perms.arr.push_back(Json::MakeStr(p));
+    e.Set("permissions", std::move(perms));
+    Json hosts = Json::MakeArr();
+    for (const std::string& p : m.hostPermissions)
+      hosts.arr.push_back(Json::MakeStr(p));
+    e.Set("hostPermissions", std::move(hosts));
+    arr.arr.push_back(std::move(e));
+  }
+  root.Set("extensions", std::move(arr));
+  return WriteFileAtomic(ExtMetadataPath(), ToJson(root));
+}
+const ExtMetadata* FindExtMetadata(const std::vector<ExtMetadata>& list,
+                                   const std::string& id,
+                                   const std::string& profile) {
+  for (const ExtMetadata& m : list)
+    if (ToLower(m.id) == ToLower(id) && m.profile == profile) return &m;
+  return nullptr;
+}
+void UpsertExtMetadata(const ExtMetadata& meta) {
+  std::vector<ExtMetadata> list = LoadExtMetadata();
+  list.erase(std::remove_if(list.begin(), list.end(),
+                            [&meta](const ExtMetadata& m) {
+                              return ToLower(m.id) == ToLower(meta.id) &&
+                                     m.profile == meta.profile;
+                            }),
+             list.end());
+  list.push_back(meta);
+  if (!SaveExtMetadata(list))
+    LogLine("Estensioni: salvataggio installed.json fallito");
+}
+void RemoveExtMetadata(const std::string& id, const std::string& profile) {
+  std::vector<ExtMetadata> list = LoadExtMetadata();
+  list.erase(std::remove_if(list.begin(), list.end(),
+                            [&id, &profile](const ExtMetadata& m) {
+                              return ToLower(m.id) == ToLower(id) &&
+                                     m.profile == profile;
+                            }),
+             list.end());
+  SaveExtMetadata(list);
+}
+// Cartella assoluta di un metadata Web Store (relativo a Extensions\).
+std::wstring ExtFolderAbs(const ExtMetadata& m) {
+  if (m.source != "webstore") return Utf8ToWide(m.folder);
+  std::wstring rel = Utf8ToWide(m.folder);
+  for (wchar_t& c : rel)
+    if (c == L'/') c = L'\\';
+  return ExtensionsDir() + L"\\" + rel;
+}
+// Cancella la cartella Web Store solo se nessun altro metadata (altro
+// profilo) la sta usando.
+void DeleteExtFolderIfUnreferenced(const ExtMetadata& meta) {
+  if (meta.source != "webstore" || meta.folder.empty()) return;
+  for (const ExtMetadata& m : LoadExtMetadata())
+    if (m.source == "webstore" && m.folder == meta.folder &&
+        !(ToLower(m.id) == ToLower(meta.id) && m.profile == meta.profile))
+      return;
+  std::wstring abs = ExtFolderAbs(meta);
+  // Sicurezza: cancella solo dentro Extensions\<id>\.
+  std::wstring prefix = ExtensionsDir() + L"\\" + Utf8ToWide(meta.id) + L"\\";
+  if (abs.rfind(prefix, 0) != 0) {
+    LogLineW(L"Estensioni: rifiuto cancellazione fuori cartella: " + abs);
+    return;
+  }
+  if (!DeleteTree(abs))
+    LogLineW(L"Estensioni: cartella non cancellata (in uso?): " + abs);
+}
+
+void NotifyExtensions() {
+  Json m = Json::MakeObj();
+  m.Set("type", Json::MakeStr("extensions"));
+  SendToUi(m);
+}
+void SetExtMsg(const std::string& msg) {
+  if (msg != g_extensionMsg) LogLine("Estensioni UI: " + msg);
+  g_extensionMsg = msg;
+  NotifyExtensions();
+}
+void CleanupExtStaging() {
+  if (g_extBusy.load()) return;
+  WIN32_FIND_DATAW fd;
+  HANDLE h = FindFirstFileW((ExtensionsDir() + L"\\.tmp-*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    std::wstring name = fd.cFileName;
+    if (name == L"." || name == L"..") continue;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+      DeleteTree(ExtensionsDir() + L"\\" + name);
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
+void RefreshExtensions() {
+  CleanupExtStaging();
+  ExtContext ctx = CurrentExtContext();
+  std::vector<ExtMetadata> metadata = LoadExtMetadata();
+  // In incognito non mostrare/gestire i metadata del profilo
+  // principale: sentinella che non combacia con nessun profilo vero.
+  std::string profileName =
+      ctx.incognito ? "\x01incognito"
+                    : (ctx.hasTab ? ctx.profileName : g_activeWebProfile);
+  auto metadataItems = [&metadata, &profileName]() {
+    std::vector<ExtensionItem> items;
+    for (const ExtMetadata& m : metadata) {
+      if (m.profile != profileName) continue;
+      ExtensionItem item;
+      item.id = m.id;
+      item.name = m.name;
+      item.version = m.version;
+      item.source = m.source;
+      item.hasPopup = m.hasPopup;
+      item.inProfile = false;
+      item.enabled = false;
+      items.push_back(std::move(item));
+    }
+    return items;
+  };
+  if (!ctx.profile) {
+    g_extensions = metadataItems();
+    if (ctx.incognito) {
+      if (g_extensionMsg.empty())
+        g_extensionMsg =
+            "In incognito le estensioni non si gestiscono: apri una "
+            "scheda normale.";
+      NotifyExtensions();
+      return;
+    }
+    // Da Nuova scheda/Impostazioni: prepara il profilo in background,
+    // poi ricarica la lista vera. Feedback immediato, mai silenzio.
+    static bool acquiring = false;
+    if (!g_extensionsPanelOpen && !g_extensionBusy) {
+      NotifyExtensions();
+      return;
+    }
+    if (!acquiring) {
+      acquiring = true;
+      if (g_extensionMsg.empty())
+        g_extensionMsg = "Preparazione profilo estensioni…";
+      WithExtProfile(g_activeWebProfile, [](ExtContext ready) {
+        acquiring = false;
+        if (ready.profile) {
+          if (g_extensionMsg == "Preparazione profilo estensioni…")
+            g_extensionMsg.clear();
+          RefreshExtensions();
+        } else {
+          SetExtMsg(
+              "Profilo estensioni non disponibile: controlla che "
+              "WebView2 sia avviato e riprova. Dettagli nel log.");
+        }
+      });
+    }
+    NotifyExtensions();
+    return;
+  }
+  auto* h = MakeHandler<ExtensionListHandler>(
+      [metadata, profileName](HRESULT hr,
+                              ICoreWebView2BrowserExtensionList* list)
+          -> HRESULT {
+        std::vector<ExtensionItem> items;
+        if (SUCCEEDED(hr) && list) {
+          UINT32 count = 0;
+          list->get_Count(&count);
+          for (UINT32 i = 0; i < count; ++i) {
+            ComPtr<ICoreWebView2BrowserExtension> ext;
+            if (FAILED(list->GetValueAtIndex(i, ext.Out())) || !ext)
+              continue;
+            ExtensionItem item;
+            LPWSTR p = nullptr;
+            if (SUCCEEDED(ext->get_Id(&p))) item.id = TakeCoString(p);
+            p = nullptr;
+            if (SUCCEEDED(ext->get_Name(&p))) item.name = TakeCoString(p);
+            BOOL en = TRUE;
+            if (SUCCEEDED(ext->get_IsEnabled(&en))) item.enabled = en != FALSE;
+            item.inProfile = true;
+            item.ext = ext;
+            if (const ExtMetadata* m =
+                    FindExtMetadata(metadata, item.id, profileName)) {
+              item.version = m->version;
+              item.source = m->source;
+              item.hasPopup = m->hasPopup;
+              if (item.name.empty()) item.name = m->name;
+            }
+            items.push_back(std::move(item));
+          }
+        }
+        // Metadata non presenti nel profilo (rimosse fuori da
+        // FraBrowser o installate ma non registrate): mostrate comunque
+        // per poterle aggiornare/rimuovere davvero.
+        for (const ExtMetadata& m : metadata) {
+          if (m.profile != profileName) continue;
+          bool present = false;
+          for (const ExtensionItem& it : items)
+            if (ToLower(it.id) == ToLower(m.id)) present = true;
+          if (present) continue;
+          ExtensionItem item;
+          item.id = m.id;
+          item.name = m.name;
+          item.version = m.version;
+          item.source = m.source;
+          item.hasPopup = m.hasPopup;
+          item.inProfile = false;
+          item.enabled = false;
+          items.push_back(std::move(item));
+        }
+        g_extensions = std::move(items);
+        NotifyExtensions();
+        return S_OK;
+      });
+  ctx.profile->GetBrowserExtensions(h);
+  ReleaseHandler(h);
+}
+
+// ---------------------------------------------------------- manifest.json
+struct ManifestInfo {
+  std::string name;
+  std::string description;
+  std::string version;
+  int manifestVersion = 0;
+  std::string minChromeVersion;
+  std::string keyId;  // ID ricavato dal campo "key", se presente
+  std::vector<std::string> permissions;
+  std::vector<std::string> hostPermissions;
+  std::vector<std::string> optionalPermissions;
+  std::vector<std::string> optionalHostPermissions;
+  std::vector<std::string> contentMatches;
+  bool hasPopup = false;
+};
+void CollectManifestStrings(const Json& root, const char* key,
+                            std::vector<std::string>& out) {
+  const Json* a = root.Find(key);
+  if (!a || a->type != Json::Arr) return;
+  for (const Json& v : a->arr) {
+    if (v.type == Json::Str) out.push_back(v.str);
+    else if (v.type == Json::Obj)
+      out.push_back("(permesso speciale nel manifest)");
+  }
+}
+// Risolve __MSG_chiave__ leggendo _locales/<lingua>/messages.json
+// tramite il reader fornito (zip CRX o cartella su disco).
+std::string ResolveManifestMsg(
+    const std::string& value, const std::string& defaultLocale,
+    const std::function<bool(const std::string&, std::string&)>& readFile) {
+  if (!StartsWith(value, "__MSG_") || !EndsWith(value, "__") ||
+      value.size() < 10)
+    return value;
+  std::string key = value.substr(6, value.size() - 8);
+  std::vector<std::string> locales;
+  if (!defaultLocale.empty()) locales.push_back(defaultLocale);
+  locales.push_back("en");
+  locales.push_back("en_US");
+  for (const std::string& loc : locales) {
+    std::string text;
+    if (!readFile("_locales/" + loc + "/messages.json", text)) continue;
+    Json msgs;
+    if (!ParseJson(text, msgs) || msgs.type != Json::Obj) continue;
+    for (const auto& kv : msgs.obj) {
+      if (ToLower(kv.first) != ToLower(key)) continue;
+      std::string message = kv.second.GetStr("message");
+      if (!message.empty()) return message;
+    }
+  }
+  return value;  // non risolto: il chiamante usa un fallback
+}
+bool ParseManifest(
+    const std::string& manifestText,
+    const std::function<bool(const std::string&, std::string&)>& readFile,
+    ManifestInfo& info, std::string& error) {
+  Json root;
+  if (!ParseJson(manifestText, root) || root.type != Json::Obj) {
+    error = "manifest.json non valido";
+    return false;
+  }
+  std::string defaultLocale = root.GetStr("default_locale");
+  info.name = ResolveManifestMsg(root.GetStr("name"), defaultLocale, readFile);
+  if (StartsWith(info.name, "__MSG_")) info.name.clear();
+  info.description =
+      ResolveManifestMsg(root.GetStr("description"), defaultLocale, readFile);
+  if (StartsWith(info.description, "__MSG_")) info.description.clear();
+  info.version = root.GetStr("version");
+  bool versionOk = !info.version.empty() && info.version.size() <= 32 &&
+                   !ParseVersion(info.version).empty();
+  int dots = 0;
+  for (char c : info.version) {
+    if (c == '.') ++dots;
+    else if (c < '0' || c > '9') versionOk = false;
+  }
+  if (!versionOk || dots > 3) {
+    error = "versione nel manifest non valida: " + info.version;
+    return false;
+  }
+  const Json* mv = root.Find("manifest_version");
+  info.manifestVersion =
+      (mv && mv->type == Json::Num) ? (int)mv->num : 0;
+  if (info.manifestVersion != 2 && info.manifestVersion != 3) {
+    error = "manifest_version non supportata (" +
+            std::to_string(info.manifestVersion) + "): servono MV2 o MV3";
+    return false;
+  }
+  info.minChromeVersion = root.GetStr("minimum_chrome_version");
+  CollectManifestStrings(root, "permissions", info.permissions);
+  CollectManifestStrings(root, "host_permissions", info.hostPermissions);
+  CollectManifestStrings(root, "optional_permissions",
+                         info.optionalPermissions);
+  CollectManifestStrings(root, "optional_host_permissions",
+                         info.optionalHostPermissions);
+  // MV2: i pattern host stanno dentro permissions/optional_permissions.
+  auto partitionHosts = [](std::vector<std::string>& perms,
+                           std::vector<std::string>& hosts) {
+    std::vector<std::string> kept;
+    for (const std::string& perm : perms) {
+      if (perm == "<all_urls>" || perm.find("://") != std::string::npos)
+        hosts.push_back(perm);
+      else
+        kept.push_back(perm);
+    }
+    perms = std::move(kept);
+  };
+  partitionHosts(info.permissions, info.hostPermissions);
+  partitionHosts(info.optionalPermissions, info.optionalHostPermissions);
+  const Json* scripts = root.Find("content_scripts");
+  if (scripts && scripts->type == Json::Arr)
+    for (const Json& s : scripts->arr) {
+      const Json* matches = s.Find("matches");
+      if (matches && matches->type == Json::Arr)
+        for (const Json& m : matches->arr)
+          if (m.type == Json::Str) info.contentMatches.push_back(m.str);
+    }
+  for (const char* key : {"action", "browser_action", "page_action"}) {
+    const Json* a = root.Find(key);
+    if (a && a->type == Json::Obj && !a->GetStr("default_popup").empty())
+      info.hasPopup = true;
+  }
+  const Json* optionsUi = root.Find("options_ui");
+  if ((optionsUi && optionsUi->type == Json::Obj &&
+       !optionsUi->GetStr("page").empty()) ||
+      !root.GetStr("options_page").empty())
+    info.hasPopup = true;
+  const Json* sidePanel = root.Find("side_panel");
+  if (sidePanel && sidePanel->type == Json::Obj &&
+      !sidePanel->GetStr("default_path").empty())
+    info.hasPopup = true;
+  std::string key = root.GetStr("key");
+  if (!key.empty()) {
+    std::vector<unsigned char> der;
+    if (fbext::DecodeBase64(key, der))
+      info.keyId = fbext::IdFromPublicKey(der.data(), der.size());
+  }
+  return true;
+}
+
+// ------------------------------------------------- download CRX da Google
+struct CrxDownload {
+  bool ok = false;
+  std::string error;
+  std::vector<unsigned char> body;
+};
+// GET HTTPS con redirect manuali: ogni salto deve restare su host
+// Google (clients2.google.com -> googleusercontent.com ecc.), mai
+// downgrade a HTTP, limite dimensione, progresso.
+CrxDownload DownloadCrxHttps(
+    const std::string& startUrl, size_t maxBytes,
+    const std::function<void(size_t, size_t)>& progress) {
+  CrxDownload result;
+  std::string url = startUrl;
+  for (int hop = 0; hop <= 5; ++hop) {
+    if (!StartsWith(url, "https://")) {
+      result.error = "redirect non HTTPS rifiutato";
+      return result;
+    }
+    std::string rest = url.substr(8);
+    size_t slash = rest.find('/');
+    std::string host = slash == std::string::npos ? rest
+                                                  : rest.substr(0, slash);
+    std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
+    std::string hostOnly = host.substr(0, host.find(':'));
+    if (!fbext::IsGoogleHost(hostOnly)) {
+      result.error = "host non Google rifiutato: " + hostOnly;
+      return result;
+    }
+    HINTERNET session = WinHttpOpen(
+        L"FraBrowser/3.4.5 (+https://github.com/superonepro/FraBrowser)",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+      result.error = "WinHTTP non disponibile";
+      return result;
+    }
+    WinHttpSetTimeouts(session, 20000, 20000, 20000, 60000);
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY,
+                     &redirectPolicy, sizeof(redirectPolicy));
+    HINTERNET conn = WinHttpConnect(session, Utf8ToWide(hostOnly).c_str(),
+                                    INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET req = conn ? WinHttpOpenRequest(
+                               conn, L"GET", Utf8ToWide(path).c_str(),
+                               nullptr, WINHTTP_NO_REFERER,
+                               WINHTTP_DEFAULT_ACCEPT_TYPES,
+                               WINHTTP_FLAG_SECURE)
+                         : nullptr;
+    const wchar_t* headers =
+        L"Accept: application/x-chrome-extension, */*\r\n";
+    bool sent = req && WinHttpSendRequest(req, headers, (DWORD)-1,
+                                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                WinHttpReceiveResponse(req, nullptr);
+    if (!sent) {
+      result.error = "rete non raggiungibile (GetLastError=" +
+                     std::to_string(GetLastError()) + ")";
+      if (req) WinHttpCloseHandle(req);
+      if (conn) WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      return result;
+    }
+    DWORD status = 0, statusSize = sizeof(status);
+    WinHttpQueryHeaders(req,
+                        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusSize,
+                        WINHTTP_NO_HEADER_INDEX);
+    if (status == 301 || status == 302 || status == 303 ||
+        status == 307 || status == 308) {
+      DWORD locSize = 0;
+      WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+                          WINHTTP_HEADER_NAME_BY_INDEX, nullptr, &locSize,
+                          WINHTTP_NO_HEADER_INDEX);
+      std::wstring location;
+      if (locSize > 0) {
+        location.assign(locSize / sizeof(wchar_t), L'\0');
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &location[0],
+                            &locSize, WINHTTP_NO_HEADER_INDEX);
+        while (!location.empty() && location.back() == L'\0')
+          location.pop_back();
+      }
+      WinHttpCloseHandle(req);
+      if (conn) WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      std::string loc = WideToUtf8(location);
+      if (loc.empty()) {
+        result.error = "redirect Google senza destinazione";
+        return result;
+      }
+      if (StartsWith(loc, "https://")) url = loc;
+      else if (StartsWith(loc, "//")) url = "https:" + loc;
+      else if (StartsWith(loc, "/")) url = "https://" + hostOnly + loc;
+      else {
+        result.error = "redirect Google non valido";
+        return result;
+      }
+      continue;
+    }
+    if (status != 200) {
+      result.error = "HTTP " + std::to_string(status) +
+                     " da Google: estensione non trovata o non "
+                     "disponibile per questa versione del motore";
+      WinHttpCloseHandle(req);
+      if (conn) WinHttpCloseHandle(conn);
+      WinHttpCloseHandle(session);
+      return result;
+    }
+    // Content-Type HTML = pagina di errore, non un CRX.
+    {
+      wchar_t ctype[256] = {};
+      DWORD ctypeSize = sizeof(ctype);
+      if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_TYPE,
+                              WINHTTP_HEADER_NAME_BY_INDEX, ctype,
+                              &ctypeSize, WINHTTP_NO_HEADER_INDEX)) {
+        std::string ct = ToLower(WideToUtf8(ctype));
+        if (ct.find("text/html") != std::string::npos) {
+          result.error =
+              "Google ha restituito una pagina HTML invece del CRX: "
+              "estensione non disponibile";
+          WinHttpCloseHandle(req);
+          if (conn) WinHttpCloseHandle(conn);
+          WinHttpCloseHandle(session);
+          return result;
+        }
+      }
+    }
+    DWORD64 contentLength = 0;
+    DWORD clSize = sizeof(contentLength);
+    WinHttpQueryHeaders(
+        req, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+        WINHTTP_HEADER_NAME_BY_INDEX, &contentLength, &clSize,
+        WINHTTP_NO_HEADER_INDEX);
+    result.ok = true;
+    char buf[65536];
+    DWORD got = 0;
+    size_t total = 0;
+    while (WinHttpReadData(req, buf, sizeof(buf), &got) && got > 0) {
+      total += got;
+      if (total > maxBytes) {
+        result.ok = false;
+        result.error = "CRX troppo grande (limite 100 MB)";
+        result.body.clear();
+        break;
+      }
+      result.body.insert(result.body.end(), buf, buf + got);
+      if (progress) progress(total, (size_t)contentLength);
+    }
+    if (result.ok && contentLength && total < contentLength) {
+      result.ok = false;
+      result.error = "download CRX interrotto";
+      result.body.clear();
+    }
+    WinHttpCloseHandle(req);
+    if (conn) WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    return result;
+  }
+  result.error = "troppi redirect da Google";
+  return result;
+}
+std::string CrxDownloadUrl(const std::string& id) {
+  std::string prodVersion;
+  for (char c : g_webview2Version)
+    if ((c >= '0' && c <= '9') || c == '.') prodVersion += c;
+  if (prodVersion.empty() || ParseVersion(prodVersion).empty())
+    prodVersion = "131.0.0.0";
+  return "https://clients2.google.com/service/update2/crx?response="
+         "redirect&prodversion=" +
+         prodVersion +
+         "&acceptformat=crx2,crx3&x=id%3D" + id +
+         "%26installsource%3Dondemand%26uc";
+}
+
+// ------------------------------------------------------- job installazione
+struct ExtJob {
+  std::string id;
+  bool isUpdate = false;
+  std::string profileName;
+  int64_t tabId = 0;
+  std::vector<unsigned char> crx;
+  size_t zipOffset = 0;
+  std::vector<fbzip::Entry> entries;
+  ManifestInfo info;
+  bool hadExisting = false;
+  std::string oldVersion;
+  std::string oldFolderRel;
+  std::vector<std::string> oldPermissions;
+  std::vector<std::string> oldHostPermissions;
+  bool wasEnabled = true;
+  std::wstring finalFolder;     // assoluto, dopo estrazione
+  std::string finalFolderRel;   // "id/versione[-suffisso]"
+  std::string error;
+};
+struct ExtEvent {
+  int stage = 0;  // 0 progresso, 1 scaricato, 2 estratto, 3 fallito
+  int pct = 0;
+  ExtJob* job = nullptr;
+};
+void PostExtEvent(int stage, int pct, ExtJob* job) {
+  ExtEvent* ev = new ExtEvent();
+  ev->stage = stage;
+  ev->pct = pct;
+  ev->job = job;
+  if (!g_hwnd || !PostMessageW(g_hwnd, WM_APP_EXT, 0, (LPARAM)ev)) {
+    // Finestra chiusa: niente UI a cui consegnare, libera tutto.
+    if (job) delete job;
+    delete ev;
+  }
+}
+void FinishExtJob(ExtJob* job) {
+  g_extBusy.store(false);
+  g_extensionBusy = false;
+  delete job;
+  NotifyExtensions();
+}
+// Verifica pacchetto scaricato: header CRX, ID, entry zip sicure,
+// manifest. Gira sul thread di download (niente UI/COM).
+bool ValidateCrxPackage(ExtJob* job, std::string& error) {
+  fbext::CrxInfo crx;
+  if (!fbext::ParseCrx(job->crx.data(), job->crx.size(), crx, error))
+    return false;
+  job->zipOffset = crx.zipOffset;
+  if (!crx.id.empty() && crx.id != job->id) {
+    error = "il CRX scaricato ha un ID diverso da quello richiesto (" +
+            crx.id + ")";
+    return false;
+  }
+  const unsigned char* zip = job->crx.data() + job->zipOffset;
+  size_t zipSize = job->crx.size() - job->zipOffset;
+  if (!fbzip::ListEntries(zip, zipSize, job->entries, error)) return false;
+  if (job->entries.empty() || job->entries.size() > 20000) {
+    error = "pacchetto con numero di file non valido (" +
+            std::to_string(job->entries.size()) + ")";
+    return false;
+  }
+  std::unordered_set<std::string> seen;
+  uint64_t totalUncomp = 0;
+  const fbzip::Entry* manifestEntry = nullptr;
+  for (const fbzip::Entry& e : job->entries) {
+    std::string normalized;
+    if (!fbext::SafeRelativePath(e.name, e.isDir, normalized)) {
+      error = "percorso non sicuro nel pacchetto: " + e.name;
+      return false;
+    }
+    if (!seen.insert(ToLower(normalized)).second) {
+      error = "file duplicato nel pacchetto: " + normalized;
+      return false;
+    }
+    uint32_t unixMode = (e.externalAttrs >> 16) & 0xFFFF;
+    if ((unixMode & 0xF000) == 0xA000) {
+      error = "link simbolico nel pacchetto rifiutato: " + normalized;
+      return false;
+    }
+    if (!e.isDir && fbext::IsNativeExecutableName(normalized)) {
+      error = "eseguibile nativo nel pacchetto rifiutato: " + normalized +
+              " (FraBrowser non installa estensioni con .exe/.dll)";
+      return false;
+    }
+    if (e.uncompSize > 128u * 1024 * 1024) {
+      error = "file troppo grande nel pacchetto: " + normalized;
+      return false;
+    }
+    totalUncomp += e.uncompSize;
+    if (totalUncomp > 300ull * 1024 * 1024) {
+      error = "pacchetto troppo grande da estrarre (limite 300 MB)";
+      return false;
+    }
+    if (normalized == "manifest.json") manifestEntry = &e;
+  }
+  if (!manifestEntry) {
+    error = "manifest.json assente alla radice del pacchetto";
+    return false;
+  }
+  auto readEntry = [job, zip, zipSize](const std::string& path,
+                                       std::string& out) -> bool {
+    for (const fbzip::Entry& e : job->entries) {
+      std::string normalized;
+      if (!fbext::SafeRelativePath(e.name, e.isDir, normalized)) continue;
+      if (ToLower(normalized) != ToLower(path)) continue;
+      std::vector<unsigned char> bytes;
+      std::string err;
+      if (!fbzip::ExtractEntryData(zip, zipSize, e, 1024 * 1024, bytes,
+                                   err))
+        return false;
+      out.assign(bytes.begin(), bytes.end());
+      return true;
+    }
+    return false;
+  };
+  std::string manifestText;
+  if (!readEntry("manifest.json", manifestText)) {
+    error = "manifest.json non leggibile nel pacchetto";
+    return false;
+  }
+  if (!ParseManifest(manifestText, readEntry, job->info, error))
+    return false;
+  if (!job->info.keyId.empty() && job->info.keyId != job->id) {
+    error = "la chiave nel manifest corrisponde a un altro ID (" +
+            job->info.keyId + ")";
+    return false;
+  }
+  return true;
+}
+// Estrazione su staging + rinomina a cartella versionata finale.
+// Thread separato: scrive solo file, niente UI/COM.
+bool ExtractExtJob(ExtJob* job, std::string& error) {
+  EnsureDir(ExtensionsDir());
+  std::wstring idDir = ExtensionsDir() + L"\\" + Utf8ToWide(job->id);
+  EnsureDir(idDir);
+  std::wstring staging =
+      ExtensionsDir() + L"\\.tmp-" + Utf8ToWide(job->id) + L"-" +
+      std::to_wstring(GetCurrentProcessId()) + L"-" +
+      std::to_wstring((long long)NowMs());
+  DeleteTree(staging);
+  if (!EnsureDir(staging)) {
+    error = "impossibile creare la cartella di installazione";
+    return false;
+  }
+  const unsigned char* zip = job->crx.data() + job->zipOffset;
+  size_t zipSize = job->crx.size() - job->zipOffset;
+  for (const fbzip::Entry& e : job->entries) {
+    std::string normalized;
+    if (!fbext::SafeRelativePath(e.name, e.isDir, normalized)) {
+      error = "percorso non sicuro nel pacchetto: " + e.name;
+      DeleteTree(staging);
+      return false;
+    }
+    std::wstring rel = Utf8ToWide(normalized);
+    for (wchar_t& c : rel)
+      if (c == L'/') c = L'\\';
+    std::wstring dest = staging + L"\\" + rel;
+    if (e.isDir) {
+      EnsureDir(dest);
+      continue;
+    }
+    std::vector<unsigned char> bytes;
+    if (!fbzip::ExtractEntryData(zip, zipSize, e, 128u * 1024 * 1024,
+                                 bytes, error)) {
+      DeleteTree(staging);
+      return false;
+    }
+    if (!WriteFileBytes(dest, bytes.data(), bytes.size())) {
+      error = "scrittura fallita: " + normalized + " (GetLastError=" +
+              std::to_string(GetLastError()) + ")";
+      DeleteTree(staging);
+      return false;
+    }
+  }
+  if (!FileExists(staging + L"\\manifest.json")) {
+    error = "manifest.json mancante dopo l'estrazione";
+    DeleteTree(staging);
+    return false;
+  }
+  // Cartella finale versionata: se esiste già (reinstallazione stessa
+  // versione o altro profilo) usa un suffisso unico, MAI modificare la
+  // cartella già registrata nel profilo.
+  std::string folderName = job->info.version;
+  std::wstring finalFolder = idDir + L"\\" + Utf8ToWide(folderName);
+  if (DirExists(finalFolder) || FileExists(finalFolder)) {
+    folderName = job->info.version + "-" +
+                 std::to_string((long long)NowMs());
+    finalFolder = idDir + L"\\" + Utf8ToWide(folderName);
+  }
+  if (!MoveFileExW(staging.c_str(), finalFolder.c_str(), 0)) {
+    error = "impossibile completare l'installazione (GetLastError=" +
+            std::to_string(GetLastError()) + ")";
+    DeleteTree(staging);
+    return false;
+  }
+  job->finalFolder = finalFolder;
+  job->finalFolderRel = job->id + "/" + folderName;
+  return true;
+}
+std::string PermissionGloss(const std::string& perm) {
+  if (perm == "tabs") return " (titoli e indirizzi delle schede)";
+  if (perm == "history") return " (cronologia di navigazione)";
+  if (perm == "cookies") return " (cookie dei siti)";
+  if (perm == "debugger") return " (controllo completo delle pagine)";
+  if (perm == "nativeMessaging")
+    return " (comunicazione con programmi sul PC)";
+  if (perm == "webRequest" || perm == "webRequestBlocking")
+    return " (osservare/bloccare le richieste di rete)";
+  if (perm == "declarativeNetRequest" ||
+      perm == "declarativeNetRequestWithHostAccess")
+    return " (bloccare richieste, es. annunci)";
+  if (perm == "clipboardRead") return " (leggere gli appunti)";
+  if (perm == "geolocation") return " (posizione geografica)";
+  if (perm == "downloads") return " (gestire i download)";
+  if (perm == "bookmarks") return " (preferiti)";
+  if (perm == "management") return " (gestire altre estensioni)";
+  if (perm == "proxy") return " (impostazioni proxy)";
+  if (perm == "privacy") return " (impostazioni privacy)";
+  if (perm == "<all_urls>" || perm == "*://*/*" || perm == "http://*/*" ||
+      perm == "https://*/*")
+    return " (tutti i siti)";
+  return "";
+}
+std::string JoinPermissionList(const std::vector<std::string>& list,
+                               bool gloss) {
+  if (list.empty()) return "- Nessuno dichiarato nel manifest.\n";
+  std::string out;
+  size_t shown = std::min<size_t>(list.size(), 30);
+  for (size_t i = 0; i < shown; ++i)
+    out += "- " + list[i] + (gloss ? PermissionGloss(list[i]) : "") + "\n";
+  if (list.size() > shown)
+    out += "- ... e altri " + std::to_string(list.size() - shown) + "\n";
+  return out;
+}
+std::vector<std::string> DedupStrings(std::vector<std::string> in) {
+  std::vector<std::string> out;
+  for (const std::string& s : in)
+    if (std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
+  return out;
+}
+// Conferma utente con permessi (thread UI), poi estrazione in background.
+void ConfirmExtJob(ExtJob* job) {
+  const ManifestInfo& info = job->info;
+  if (job->hadExisting && !job->oldVersion.empty()) {
+    int cmp = CompareVersions(info.version, job->oldVersion);
+    if (cmp < 0) {
+      SetExtMsg("Il Web Store offre la v" + info.version +
+                ", più vecchia della v" + job->oldVersion +
+                " installata: downgrade non eseguito.");
+      FinishExtJob(job);
+      return;
+    }
+    if (cmp == 0 && job->isUpdate) {
+      SetExtMsg("Estensione già aggiornata alla v" + info.version +
+                ". Per reinstallarla, incolla di nuovo il link e premi "
+                "Installa.");
+      ToastToUi("Estensione aggiornata", info.name.empty() ? job->id
+                                                           : info.name);
+      FinishExtJob(job);
+      return;
+    }
+  }
+  std::string name = info.name.empty() ? job->id : info.name;
+  std::vector<std::string> hosts = info.hostPermissions;
+  hosts.insert(hosts.end(), info.contentMatches.begin(),
+               info.contentMatches.end());
+  hosts = DedupStrings(hosts);
+  std::string text;
+  text += job->isUpdate ? "Aggiornare questa estensione?\n\n"
+                        : "Installare questa estensione?\n\n";
+  text += "Nome: " + name + "\n";
+  text += "Versione: " + info.version + " (Manifest V" +
+          std::to_string(info.manifestVersion) + ")\n";
+  if (job->hadExisting && !job->oldVersion.empty())
+    text += "Versione installata: " + job->oldVersion + "\n";
+  text += "ID: " + job->id + "\n";
+  text += "Fonte: Chrome Web Store (scaricata da Google via HTTPS)\n";
+  if (!info.description.empty()) {
+    std::string desc = info.description;
+    if (desc.size() > 300) desc = desc.substr(0, 300) + "...";
+    text += "\n" + desc + "\n";
+  }
+  text += "\nPermessi richiesti:\n" +
+          JoinPermissionList(info.permissions, true);
+  text += "\nAccesso ai siti:\n" + JoinPermissionList(hosts, true);
+  if (!info.optionalPermissions.empty() ||
+      !info.optionalHostPermissions.empty()) {
+    std::vector<std::string> optional = info.optionalPermissions;
+    optional.insert(optional.end(), info.optionalHostPermissions.begin(),
+                    info.optionalHostPermissions.end());
+    text += "\nPermessi facoltativi dichiarati nel manifest:\n" +
+            JoinPermissionList(DedupStrings(optional), true);
+  }
+  if (job->hadExisting) {
+    std::vector<std::string> newPerms;
+    for (const std::string& p : info.permissions)
+      if (std::find(job->oldPermissions.begin(), job->oldPermissions.end(),
+                    p) == job->oldPermissions.end())
+        newPerms.push_back(p);
+    for (const std::string& p : hosts)
+      if (std::find(job->oldHostPermissions.begin(),
+                    job->oldHostPermissions.end(),
+                    p) == job->oldHostPermissions.end())
+        newPerms.push_back(p);
+    text += "\nNuovi permessi rispetto alla versione installata:\n" +
+            JoinPermissionList(DedupStrings(newPerms), true);
+  }
+  text +=
+      "\nAttenzione: le estensioni possono leggere e modificare le "
+      "pagine che visiti, secondo i permessi sopra. Il Web Store non "
+      "garantisce che sia sicura né che funzioni in FraBrowser: "
+      "WebView2 non supporta tutte le API Chrome e il pulsante/popup "
+      "dell'estensione potrebbe non avere un punto di accesso.\n";
+  bool nativeMessaging =
+      std::find(info.permissions.begin(), info.permissions.end(),
+                "nativeMessaging") != info.permissions.end();
+  if (nativeMessaging)
+    text +=
+        "Richiede native messaging: l'host nativo non viene installato "
+        "da FraBrowser, alcune funzioni potrebbero non funzionare.\n";
+  if (info.hasPopup)
+    text +=
+        "Ha un popup/pulsante o una pagina opzioni: in FraBrowser "
+        "potrebbe non esserci un pulsante per aprirli.\n";
+  if (info.manifestVersion == 2)
+    text +=
+        "Manifest V2 (vecchio formato): potrebbe non funzionare nelle "
+        "versioni recenti del motore.\n";
+  if (!info.minChromeVersion.empty() && !g_webview2Version.empty() &&
+      CompareVersions(info.minChromeVersion, g_webview2Version) > 0)
+    text += "Richiede Chrome " + info.minChromeVersion +
+            " o superiore, il motore WebView2 è " + g_webview2Version +
+            ": potrebbe non installarsi.\n";
+  text += job->isUpdate ? "\nAggiornare?" : "\nInstallare?";
+  g_extensionModalOpen = true;
+  int answer = MessageBoxW(
+      g_hwnd, TrW(Utf8ToWide(text)).c_str(),
+      TrW(L"Estensioni Chrome Web Store").c_str(),
+      MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND);
+  g_extensionModalOpen = false;
+  if (answer != IDYES) {
+    SetExtMsg("Installazione annullata: non hai confermato i permessi.");
+    ToastToUi("Estensione non installata", g_extensionMsg);
+    FinishExtJob(job);
+    return;
+  }
+  SetExtMsg("Installazione in corso: " + name + " v" + info.version + "...");
+  std::thread([job]() {
+    std::string error;
+    if (!ExtractExtJob(job, error)) {
+      job->error = error;
+      PostExtEvent(3, 0, job);
+      return;
+    }
+    PostExtEvent(2, 0, job);
+  }).detach();
+}
+// Registrazione nel profilo (thread UI) + metadata/cleanup/rollback.
+void AddExtJobToProfile(ExtJob* job) {
+  ExtContext ctx = CurrentExtContext();
+  if (!ctx.profile && !ctx.incognito) ctx = ExtHostContext();
+  // Il profilo deve essere quello da cui è partita l'installazione:
+  // se la scheda attiva è cambiata profilo, annulla senza registrare.
+  if (!ctx.profile || ctx.incognito ||
+      ctx.profileName != job->profileName) {
+    DeleteTree(job->finalFolder);
+    SetExtMsg(
+        "Profilo cambiato durante l'installazione: riapri il pannello "
+        "Estensioni nel profilo giusto e riprova.");
+    ToastToUi("Estensione non installata", g_extensionMsg);
+    FinishExtJob(job);
+    return;
+  }
+  auto* h = MakeHandler<ExtensionAddHandler>(
+      [job](HRESULT hr, ICoreWebView2BrowserExtension* ext) -> HRESULT {
+        std::string name = job->info.name.empty() ? job->id : job->info.name;
+        if (SUCCEEDED(hr) && ext) {
+          LPWSTR p = nullptr;
+          std::string profileName;
+          if (SUCCEEDED(ext->get_Name(&p))) profileName = TakeCoString(p);
+          if (!profileName.empty()) name = profileName;
+          std::vector<std::string> hosts = job->info.hostPermissions;
+          hosts.insert(hosts.end(), job->info.contentMatches.begin(),
+                       job->info.contentMatches.end());
+          ExtMetadata meta;
+          meta.id = job->id;
+          meta.name = name;
+          meta.version = job->info.version;
+          meta.source = "webstore";
+          meta.folder = job->finalFolderRel;
+          meta.profile = job->profileName;
+          meta.hasPopup = job->info.hasPopup;
+          meta.permissions = job->info.permissions;
+          meta.hostPermissions = DedupStrings(hosts);
+          UpsertExtMetadata(meta);
+          // Vecchia cartella: cancellata solo ora, dopo l'Add riuscito
+          // (stesso ID: nel profilo resta l'ultima aggiunta).
+          if (job->hadExisting && !job->oldFolderRel.empty() &&
+              job->oldFolderRel != job->finalFolderRel) {
+            ExtMetadata old;
+            old.id = job->id;
+            old.source = "webstore";
+            old.folder = job->oldFolderRel;
+            old.profile = job->profileName;
+            DeleteExtFolderIfUnreferenced(old);
+          }
+          LogLine("Estensione Web Store installata: " + job->id + " v" +
+                  job->info.version + " cartella " + job->finalFolderRel);
+          auto done = [job, name]() {
+            SetExtMsg(std::string(job->isUpdate ? "Estensione aggiornata: "
+                                                : "Estensione installata: ") +
+                      name + " v" + job->info.version + ".");
+            ToastToUi(job->isUpdate ? "Estensione aggiornata"
+                                    : "Estensione installata",
+                      name + " v" + job->info.version);
+            RefreshExtensions();
+            FinishExtJob(job);
+          };
+          if (job->hadExisting && !job->wasEnabled) {
+            // Mantieni lo stato disattivato dopo l'aggiornamento.
+            ComPtr<ICoreWebView2BrowserExtension> keep;
+            keep.p = ext;
+            ext->AddRef();
+            auto* eh = MakeHandler<ExtensionEnableHandler>(
+                [done, keep](HRESULT) -> HRESULT {
+                  done();
+                  return S_OK;
+                });
+            keep->Enable(FALSE, eh);
+            ReleaseHandler(eh);
+          } else {
+            done();
+          }
+          return S_OK;
+        }
+        // Add fallito: via la nuova cartella, vecchia versione intatta.
+        // Se c'era una versione precedente, ri-registrala per sicurezza
+        // (un Add fallito non dovrebbe averla rimossa, ma il rollback
+        // costa poco e lascia il profilo com'era).
+        DeleteTree(job->finalFolder);
+        std::string message =
+            "Installazione fallita: WebView2 ha rifiutato l'estensione "
+            "(HRESULT " +
+            WideToUtf8(HrHex(hr)) +
+            "). Potrebbe usare API non supportate o richiedere un "
+            "motore più recente.";
+        LogLine("Estensione Web Store Add fallito: " + job->id + " hr=" +
+                WideToUtf8(HrHex(hr)));
+        ExtContext ctx2 = CurrentExtContext();
+        if (!ctx2.profile && !ctx2.incognito) ctx2 = ExtHostContext();
+        if (job->hadExisting && !job->oldFolderRel.empty() && ctx2.profile &&
+            ctx2.profileName == job->profileName) {
+          ExtMetadata old;
+          old.id = job->id;
+          old.source = "webstore";
+          old.folder = job->oldFolderRel;
+          std::wstring oldFolder = ExtFolderAbs(old);
+          if (DirExists(oldFolder)) {
+            auto* rh = MakeHandler<ExtensionAddHandler>(
+                [job, message](HRESULT,
+                               ICoreWebView2BrowserExtension*) -> HRESULT {
+                  SetExtMsg(message +
+                            " Versione precedente ripristinata.");
+                  ToastToUi("Estensione non installata", message);
+                  RefreshExtensions();
+                  FinishExtJob(job);
+                  return S_OK;
+                });
+            ctx2.profile->AddBrowserExtension(oldFolder.c_str(), rh);
+            ReleaseHandler(rh);
+            return S_OK;
+          }
+        }
+        SetExtMsg(message);
+        ToastToUi("Estensione non installata", message);
+        RefreshExtensions();
+        FinishExtJob(job);
+        return S_OK;
+      });
+  ctx.profile->AddBrowserExtension(job->finalFolder.c_str(), h);
+  ReleaseHandler(h);
+}
+void OnExtEvent(ExtEvent* ev) {
+  if (!ev) return;
+  ExtJob* job = ev->job;
+  int stage = ev->stage;
+  int pct = ev->pct;
+  delete ev;
+  if (stage == 0) {
+    SetExtMsg("Download dal Chrome Web Store… " + std::to_string(pct) +
+              "%");
+    return;
+  }
+  if (!job) return;
+  if (stage == 1) {
+    ConfirmExtJob(job);
+  } else if (stage == 2) {
+    AddExtJobToProfile(job);
+  } else {
+    SetExtMsg("Installazione fallita: " + job->error);
+    ToastToUi("Estensione non installata", job->error);
+    RefreshExtensions();
+    FinishExtJob(job);
+  }
+}
+// Avvio installazione/aggiornamento da Web Store (thread UI).
+void BeginWebStoreInstall(const std::string& id, bool isUpdate,
+                          ExtContext ctx) {
+  ExtJob* job = new ExtJob();
+  job->id = id;
+  job->isUpdate = isUpdate;
+  job->profileName = ctx.profileName;
+  job->tabId = ctx.tabId;
+  std::vector<ExtMetadata> metadata = LoadExtMetadata();
+  if (const ExtMetadata* m =
+          FindExtMetadata(metadata, id, ctx.profileName)) {
+    if (m->source == "webstore") {
+      job->hadExisting = true;
+      job->oldVersion = m->version;
+      job->oldFolderRel = m->folder;
+      job->oldPermissions = m->permissions;
+      job->oldHostPermissions = m->hostPermissions;
+    }
+  }
+  for (const ExtensionItem& item : g_extensions)
+    if (ToLower(item.id) == id && item.inProfile) {
+      job->hadExisting = true;
+      job->wasEnabled = item.enabled;
+      if (job->oldVersion.empty()) job->oldVersion = item.version;
+    }
+  g_extensionBusy = true;
+  SetExtMsg(isUpdate ? "Controllo aggiornamento sul Chrome Web Store…"
+                     : "Download dal Chrome Web Store…");
+  LogLine("Estensione Web Store: download " + id +
+          (isUpdate ? " (aggiornamento)" : ""));
+  std::thread([job]() {
+    int lastPct = -1;
+    CrxDownload dl = DownloadCrxHttps(
+        CrxDownloadUrl(job->id), 100u * 1024 * 1024,
+        [&lastPct](size_t got, size_t total) {
+          if (!total) return;
+          int pct = (int)std::min<size_t>(100, got * 100 / total);
+          if (pct >= lastPct + 10 || pct == 100) {
+            lastPct = pct;
+            PostExtEvent(0, pct, nullptr);
+          }
+        });
+    if (!dl.ok) {
+      job->error = dl.error;
+      PostExtEvent(3, 0, job);
+      return;
+    }
+    job->crx = std::move(dl.body);
+    std::string error;
+    if (!ValidateCrxPackage(job, error)) {
+      job->error = error;
+      PostExtEvent(3, 0, job);
+      return;
+    }
+    LogLine("Estensione Web Store scaricata: " + job->id + " v" +
+            job->info.version + " bytes=" +
+            std::to_string(job->crx.size()));
+    PostExtEvent(1, 0, job);
+  }).detach();
+}
+void StartWebStoreInstall(const std::string& id, bool isUpdate) {
+  if (!fbext::IsValidExtensionId(id)) {
+    SetExtMsg(
+        "Link o ID non valido: incolla l'URL di una pagina del Chrome "
+        "Web Store o l'ID di 32 caratteri.");
+    ToastToUi("Estensione non installata", g_extensionMsg);
+    return;
+  }
+  if (g_extBusy.exchange(true)) {
+    SetExtMsg("Un'altra installazione è già in corso: attendi che finisca.");
+    ToastToUi("Installazione in corso", g_extensionMsg);
+    return;
+  }
+  g_extensionBusy = true;
+  SetExtMsg("Preparazione installazione estensione…");
+  LogLine("Estensione Web Store: richiesta installazione " + id +
+          (isUpdate ? " (aggiornamento)" : ""));
+  WithExtProfile(g_activeWebProfile, [id, isUpdate](ExtContext ctx) {
+    if (!ctx.profile || ctx.incognito) {
+      g_extBusy.store(false);
+      g_extensionBusy = false;
+      SetExtMsg(ctx.incognito
+                    ? "In incognito le estensioni non si installano: "
+                      "apri una scheda normale e riprova."
+                    : "Profilo estensioni non disponibile: WebView2 "
+                      "non ha fornito il profilo. Riprova tra qualche "
+                      "secondo; dettagli in log.txt.");
+      ToastToUi("Estensione non installata", g_extensionMsg);
+      return;
+    }
+    BeginWebStoreInstall(id, isUpdate, ctx);
+  });
+}
+// Cartella unpacked scelta dall'utente: mai cancellata da FraBrowser.
+void AddExtensionFromFolderWithContext(const std::wstring& folder,
+                                       ExtContext ctx) {
+  std::string manifestText;
+  if (!ReadFileBytes(folder + L"\\manifest.json", manifestText) ||
+      manifestText.size() > 1024 * 1024) {
+    SetExtMsg(
+        "Cartella senza manifest.json valido: scegli la cartella "
+        "dell'estensione (quella che contiene manifest.json).");
+    ToastToUi("Estensione non aggiunta", g_extensionMsg);
+    return;
+  }
+  auto readFile = [folder](const std::string& path,
+                           std::string& out) -> bool {
+    std::wstring rel = Utf8ToWide(path);
+    for (wchar_t& c : rel)
+      if (c == L'/') c = L'\\';
+    return ReadFileBytes(folder + L"\\" + rel, out) &&
+           out.size() <= 1024 * 1024;
+  };
+  ManifestInfo info;
+  std::string error;
+  if (!ParseManifest(manifestText, readFile, info, error)) {
+    SetExtMsg("Manifest non valido: " + error);
+    ToastToUi("Estensione non aggiunta", g_extensionMsg);
+    return;
+  }
+  std::string profileName = ctx.profileName;
+  auto* h = MakeHandler<ExtensionAddHandler>(
+      [folder, info, profileName](HRESULT hr,
+                                  ICoreWebView2BrowserExtension* ext)
+          -> HRESULT {
+        if (SUCCEEDED(hr) && ext) {
+          LPWSTR p = nullptr;
+          std::string id, name;
+          if (SUCCEEDED(ext->get_Id(&p))) id = TakeCoString(p);
+          p = nullptr;
+          if (SUCCEEDED(ext->get_Name(&p))) name = TakeCoString(p);
+          if (name.empty()) name = info.name;
+          if (!id.empty()) {
+            std::vector<std::string> hosts = info.hostPermissions;
+            hosts.insert(hosts.end(), info.contentMatches.begin(),
+                         info.contentMatches.end());
+            ExtMetadata meta;
+            meta.id = id;
+            meta.name = name;
+            meta.version = info.version;
+            meta.source = "folder";
+            meta.folder = WideToUtf8(folder);
+            meta.profile = profileName;
+            meta.hasPopup = info.hasPopup;
+            meta.permissions = info.permissions;
+            meta.hostPermissions = DedupStrings(hosts);
+            UpsertExtMetadata(meta);
+          }
+          SetExtMsg("Estensione aggiunta: " + name);
+          ToastToUi("Estensione aggiunta", name);
+        } else {
+          SetExtMsg(
+              "Aggiunta fallita: WebView2 ha rifiutato la cartella "
+              "(HRESULT " +
+              WideToUtf8(HrHex(hr)) +
+              "). Servono manifest valido ed estensioni attive in "
+              "Impostazioni (riavvio).");
+          ToastToUi("Estensione non aggiunta", g_extensionMsg);
+        }
+        RefreshExtensions();
+        return S_OK;
+      });
+  ctx.profile->AddBrowserExtension(folder.c_str(), h);
+  ReleaseHandler(h);
+}
+void AddExtensionFromFolder(const std::wstring& folder) {
+  SetExtMsg("Preparazione aggiunta estensione da cartella…");
+  WithExtProfile(g_activeWebProfile, [folder](ExtContext ctx) {
+    if (!ctx.profile || ctx.incognito) {
+      SetExtMsg(ctx.incognito
+                    ? "In incognito le estensioni non si installano: "
+                      "apri una scheda normale e riprova."
+                    : "Profilo estensioni non disponibile: riprova tra "
+                      "qualche secondo; dettagli in log.txt.");
+      ToastToUi("Estensione non aggiunta", g_extensionMsg);
+      return;
+    }
+    AddExtensionFromFolderWithContext(folder, ctx);
+  });
+}
+void ToggleExtensionItem(size_t index) {
+  if (index >= g_extensions.size()) return;
+  ExtensionItem item = g_extensions[index];
+  if (!item.ext) {
+    SetExtMsg("Preparazione profilo estensioni…");
+    WithExtProfile(g_activeWebProfile, [](ExtContext ready) {
+      if (ready.profile) {
+        SetExtMsg("Profilo pronto: premi di nuovo Attiva/Disattiva.");
+        RefreshExtensions();
+      } else {
+        SetExtMsg("Profilo estensioni non disponibile: riprova.");
+        ToastToUi("Estensione non modificata", g_extensionMsg);
+      }
+    });
+    return;
+  }
+  bool target = !item.enabled;
+  auto* h = MakeHandler<ExtensionEnableHandler>(
+      [target](HRESULT hr) -> HRESULT {
+        if (SUCCEEDED(hr))
+          SetExtMsg(target ? "Estensione attivata."
+                           : "Estensione disattivata.");
+        else {
+          SetExtMsg(std::string(target ? "Attivazione fallita (HRESULT "
+                                       : "Disattivazione fallita (HRESULT ") +
+                    WideToUtf8(HrHex(hr)) + ").");
+          ToastToUi("Estensione non modificata", g_extensionMsg);
+        }
+        RefreshExtensions();
+        return S_OK;
+      });
+  item.ext->Enable(target ? TRUE : FALSE, h);
+  ReleaseHandler(h);
+}
+void RemoveExtensionItem(size_t index) {
+  if (index >= g_extensions.size()) return;
+  ExtensionItem item = g_extensions[index];
+  ExtContext ctx = CurrentExtContext();
+  if (ctx.incognito) {
+    SetExtMsg(
+        "In incognito le estensioni non si gestiscono: apri una scheda "
+        "normale.");
+    return;
+  }
+  std::string profileName =
+      ctx.hasTab ? ctx.profileName : g_activeWebProfile;
+  auto cleanupMetadata = [item, profileName]() {
+    std::vector<ExtMetadata> metadata = LoadExtMetadata();
+    const ExtMetadata* m = FindExtMetadata(metadata, item.id, profileName);
+    ExtMetadata copy;
+    bool have = m != nullptr;
+    if (have) copy = *m;
+    RemoveExtMetadata(item.id, profileName);
+    // Solo le cartelle Web Store gestite da FraBrowser vengono
+    // cancellate; le cartelle dell'utente restano dove sono.
+    if (have) DeleteExtFolderIfUnreferenced(copy);
+  };
+  if (!item.ext) {
+    cleanupMetadata();
+    SetExtMsg("Estensione rimossa: " +
+              (item.name.empty() ? item.id : item.name));
+    RefreshExtensions();
+    return;
+  }
+  auto* h = MakeHandler<ExtensionRemoveHandler>(
+      [item, cleanupMetadata](HRESULT hr) -> HRESULT {
+        if (SUCCEEDED(hr)) {
+          cleanupMetadata();
+          SetExtMsg("Estensione rimossa: " +
+                    (item.name.empty() ? item.id : item.name));
+        } else {
+          SetExtMsg("Rimozione fallita (HRESULT " +
+                    WideToUtf8(HrHex(hr)) +
+                    "): cartella e dati conservati.");
+          ToastToUi("Estensione non rimossa", g_extensionMsg);
+        }
+        RefreshExtensions();
+        return S_OK;
+      });
+  item.ext->Remove(h);
+  ReleaseHandler(h);
+}
+
+// ------------------------------------------------- ricerca Web Store (3.2.1)
+// Google non offre un'API pubblica di ricerca Chrome Web Store. La
+// ricerca legge la pagina di ricerca UFFICIALE
+// (chromewebstore.google.com/search/<query>) e i dati strutturati che
+// la pagina stessa incorpora (AF_initDataCallback, blocco ds:1):
+// nome/icona/descrizione/valutazione/utenti quando presenti. E' un
+// parsing dichiarato e fragile per natura: se Google cambia formato,
+// la ricerca lo dice e offre il fallback "Apri ricerca nel Web Store"
+// (pagina ufficiale in una scheda, installazione da li' come 3.2.0).
+// Nessun servizio terzo, nessuna chiave, solo HTTPS su host Google,
+// limite 4 MB, una richiesta per ricerca avviata dall'utente.
+struct ExtSearchResult {
+  std::string id;
+  std::string name;
+  std::string description;
+  std::string iconUrl;
+  double rating = -1;       // -1 = non disponibile
+  int64_t ratingCount = -1;
+  int64_t users = -1;
+};
+std::vector<ExtSearchResult> g_extSearchResults;
+std::string g_extSearchQuery;
+std::string g_extSearchMsg;
+bool g_extSearchBusy = false;
+bool g_extSearchDone = false;   // almeno una ricerca completata
+bool g_extSearchFailed = false; // ultima ricerca senza risultati leggibili
+int g_extSearchGen = 0;
+struct ExtSearchDone {
+  int gen = 0;
+  std::string query;
+  std::vector<ExtSearchResult> results;
+  std::string error;
+};
+std::string ExtSearchPageUrl(const std::string& query,
+                             const std::string& lang) {
+  std::string enc;
+  for (unsigned char c : query) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' ||
+        c == '~')
+      enc += (char)c;
+    else {
+      char buf[4];
+      snprintf(buf, sizeof(buf), "%%%02X", c);
+      enc += buf;
+    }
+  }
+  return "https://chromewebstore.google.com/search/" + enc +
+         "?hl=" + lang;
+}
+bool ExtSearchIconUrlOk(const std::string& url) {
+  if (!StartsWith(url, "https://")) return false;
+  std::string host = HostOf(url);
+  return EndsWith(host, ".googleusercontent.com") ||
+         EndsWith(host, ".gstatic.com") || host == "googleusercontent.com";
+}
+// Candidato scheda risultato: array con ID estensione in [0] (schema
+// item del Web Store: [id, icona?, nome, valutazione, n. valutazioni,
+// ..., utenti a [14]]). Estrazione difensiva: ogni campo solo se il
+// tipo/posizione combacia, altrimenti resta "non disponibile".
+bool ExtSearchCandidate(const Json& j, ExtSearchResult& out) {
+  if (j.type != Json::Arr || j.arr.size() < 3) return false;
+  if (j.arr[0].type != Json::Str ||
+      !fbext::IsValidExtensionId(j.arr[0].str))
+    return false;
+  out = ExtSearchResult();
+  out.id = j.arr[0].str;
+  auto strAt = [&j](size_t i) -> std::string {
+    return i < j.arr.size() && j.arr[i].type == Json::Str ? j.arr[i].str
+                                                          : std::string();
+  };
+  auto numAt = [&j](size_t i, double& v) -> bool {
+    if (i < j.arr.size() && j.arr[i].type == Json::Num) {
+      v = j.arr[i].num;
+      return true;
+    }
+    return false;
+  };
+  // Nome: [2] nello schema item; fallback prima stringa corta non-URL.
+  out.name = strAt(2);
+  if (out.name.empty() || StartsWith(out.name, "http")) {
+    out.name.clear();
+    for (size_t i = 1; i < j.arr.size() && i <= 4; ++i) {
+      std::string v = strAt(i);
+      if (v.size() >= 2 && v.size() <= 120 && !StartsWith(v, "http") &&
+          !fbext::IsValidExtensionId(v)) {
+        out.name = v;
+        break;
+      }
+    }
+  }
+  if (out.name.empty() || out.name.size() > 200) return false;
+  // Icona: prima URL immagine Google nelle prime posizioni.
+  for (size_t i = 1; i < j.arr.size() && i <= 24; ++i) {
+    std::string v = strAt(i);
+    if (ExtSearchIconUrlOk(v)) { out.iconUrl = v; break; }
+  }
+  // Descrizione: stringa piu' lunga plausibile (niente URL/manifest).
+  for (size_t i = 3; i < j.arr.size() && i <= 24; ++i) {
+    std::string v = strAt(i);
+    if (v.size() < 20 || v.size() > 400) continue;
+    if (StartsWith(v, "http") || StartsWith(v, "{") ||
+        v.find("manifest_version") != std::string::npos)
+      continue;
+    if (v == out.name) continue;
+    if (v.size() > out.description.size()) out.description = v;
+  }
+  double v = 0;
+  if (numAt(3, v) && v >= 0 && v <= 5) out.rating = v;
+  if (numAt(4, v) && v >= 0 && v < 1e9) out.ratingCount = (int64_t)v;
+  if (numAt(14, v) && v >= 0 && v < 1e10) out.users = (int64_t)v;
+  return true;
+}
+void ExtSearchWalk(const Json& j, std::vector<ExtSearchResult>& out,
+                   std::unordered_set<std::string>& seen, int depth) {
+  if (depth > 40 || out.size() >= 60) return;
+  ExtSearchResult cand;
+  if (ExtSearchCandidate(j, cand)) {
+    if (!seen.count(cand.id)) {
+      seen.insert(cand.id);
+      out.push_back(std::move(cand));
+    } else {
+      // Stesso ID visto due volte: tieni la scheda piu' completa.
+      for (auto& r : out) {
+        if (r.id != cand.id) continue;
+        if (r.iconUrl.empty()) r.iconUrl = cand.iconUrl;
+        if (r.description.empty()) r.description = cand.description;
+        if (r.rating < 0) r.rating = cand.rating;
+        if (r.ratingCount < 0) r.ratingCount = cand.ratingCount;
+        if (r.users < 0) r.users = cand.users;
+      }
+    }
+  }
+  if (j.type == Json::Arr)
+    for (const Json& v : j.arr) ExtSearchWalk(v, out, seen, depth + 1);
+  else if (j.type == Json::Obj)
+    for (const auto& kv : j.obj) ExtSearchWalk(kv.second, out, seen, depth + 1);
+}
+// Estrae i blocchi AF_initDataCallback({key:'ds:N', ..., data:[...]})
+// e parsa il JSON data (prefisso: il parser si ferma a fine valore).
+std::vector<Json> ExtSearchDataBlocks(const std::string& html,
+                                      bool& sawDs1) {
+  std::vector<Json> ds1, all;
+  sawDs1 = false;
+  size_t pos = 0;
+  const std::string marker = "AF_initDataCallback(";
+  while (true) {
+    size_t at = html.find(marker, pos);
+    if (at == std::string::npos) break;
+    size_t keyAt = html.find("key:", at);
+    size_t dataAt = html.find("data:", at);
+    if (dataAt == std::string::npos) break;
+    std::string key;
+    if (keyAt != std::string::npos && keyAt < dataAt) {
+      size_t q1 = html.find('\'', keyAt);
+      size_t q2 = q1 == std::string::npos ? q1 : html.find('\'', q1 + 1);
+      if (q1 != std::string::npos && q2 != std::string::npos)
+        key = html.substr(q1 + 1, q2 - q1 - 1);
+    }
+    size_t start = dataAt + 5;
+    while (start < html.size() &&
+           (html[start] == ' ' || html[start] == '\t'))
+      ++start;
+    if (start >= html.size() || (html[start] != '[' && html[start] != '{')) {
+      pos = dataAt + 5;
+      continue;
+    }
+    std::string slice = html.substr(start, 4u * 1024 * 1024);
+    JsonParser parser(slice);
+    Json value;
+    if (parser.ParseValue(value)) {
+      if (key == "ds:1") { sawDs1 = true; ds1.push_back(std::move(value)); }
+      else all.push_back(std::move(value));
+    }
+    pos = dataAt + 5;
+  }
+  return sawDs1 ? ds1 : all;
+}
+std::string ExtSearchSlugName(const std::string& slug) {
+  std::string name;
+  bool cap = true;
+  for (char c : slug) {
+    if (c == '-' || c == '_') { name += ' '; cap = true; continue; }
+    name += cap && c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+    cap = false;
+  }
+  return name;
+}
+// Fallback link dettaglio nella pagina: ID + nome dallo slug. Meno
+// ricco (niente icona/valutazione) ma installabile comunque.
+void ExtSearchLinkFallback(const std::string& html,
+                           std::vector<ExtSearchResult>& out) {
+  std::unordered_set<std::string> seen;
+  for (const auto& r : out) seen.insert(r.id);
+  size_t pos = 0;
+  while (out.size() < 30) {
+    size_t at = html.find("/detail/", pos);
+    if (at == std::string::npos) break;
+    size_t segStart = at + 8;
+    size_t segEnd = html.find('/', segStart);
+    if (segEnd == std::string::npos) break;
+    std::string slug = html.substr(segStart, segEnd - segStart);
+    std::string id = html.substr(segEnd + 1, 32);
+    pos = segEnd + 1;
+    if (!fbext::IsValidExtensionId(id) || seen.count(id)) continue;
+    seen.insert(id);
+    ExtSearchResult r;
+    r.id = id;
+    r.name = ExtSearchSlugName(slug);
+    if (r.name.empty()) r.name = id;
+    out.push_back(std::move(r));
+  }
+}
+std::vector<ExtSearchResult> ParseExtSearchHtml(const std::string& html) {
+  std::vector<ExtSearchResult> out;
+  std::unordered_set<std::string> seen;
+  bool sawDs1 = false;
+  for (const Json& block : ExtSearchDataBlocks(html, sawDs1))
+    ExtSearchWalk(block, out, seen, 0);
+  if (out.size() > 30) out.resize(30);
+  if (out.empty()) ExtSearchLinkFallback(html, out);
+  return out;
+}
+// GET pagina ricerca ufficiale: HTTPS, redirect manuali solo su host
+// Google, cookie consenso (come un browser UE), limite 4 MB.
+bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
+                        std::string& html, std::string& error) {
+  std::string url = ExtSearchPageUrl(query, lang);
+  for (int hop = 0; hop <= 5; ++hop) {
+    if (!StartsWith(url, "https://")) {
+      error = "redirect non HTTPS rifiutato";
+      return false;
+    }
+    std::string rest = url.substr(8);
+    size_t slash = rest.find('/');
+    std::string host = slash == std::string::npos ? rest
+                                                  : rest.substr(0, slash);
+    std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
+    std::string hostOnly = host.substr(0, host.find(':'));
+    if (!fbext::IsGoogleHost(hostOnly)) {
+      error = "host non Google rifiutato: " + hostOnly;
+      return false;
+    }
+    HINTERNET session = WinHttpOpen(
+        L"FraBrowser/3.4.5 (+https://github.com/superonepro/FraBrowser)",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) { error = "WinHTTP non disponibile"; return false; }
+    WinHttpSetTimeouts(session, 15000, 15000, 15000, 30000);
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY,
+                     &redirectPolicy, sizeof(redirectPolicy));
+    HINTERNET conn = WinHttpConnect(session, Utf8ToWide(hostOnly).c_str(),
+                                    INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET req = conn ? WinHttpOpenRequest(
+                               conn, L"GET", Utf8ToWide(path).c_str(),
+                               nullptr, WINHTTP_NO_REFERER,
+                               WINHTTP_DEFAULT_ACCEPT_TYPES,
+                               WINHTTP_FLAG_SECURE)
+                         : nullptr;
+    bool ok = false;
+    std::string location;
+    long status = 0;
+    if (req) {
+      std::wstring headers =
+          L"Accept: text/html\r\nAccept-Language: " +
+          Utf8ToWide(lang) + L"\r\nCookie: CONSENT=YES+\r\n";
+      if (WinHttpSendRequest(req, headers.c_str(), (DWORD)headers.size(),
+                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+          WinHttpReceiveResponse(req, nullptr)) {
+        DWORD st = 0, sz = sizeof(st);
+        WinHttpQueryHeaders(req,
+                            WINHTTP_QUERY_STATUS_CODE |
+                                WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &st, &sz,
+                            WINHTTP_NO_HEADER_INDEX);
+        status = (long)st;
+        if (status >= 300 && status < 400) {
+          wchar_t buf[4096];
+          DWORD len = sizeof(buf);
+          if (WinHttpQueryHeaders(req, WINHTTP_QUERY_LOCATION,
+                                  WINHTTP_HEADER_NAME_BY_INDEX, buf, &len,
+                                  WINHTTP_NO_HEADER_INDEX))
+            location = WideToUtf8(buf);
+        } else if (status == 200) {
+          char buf[65536];
+          DWORD got = 0;
+          ok = true;
+          html.clear();
+          while (WinHttpReadData(req, buf, sizeof(buf), &got) && got > 0) {
+            html.append(buf, got);
+            if (html.size() > 4u * 1024 * 1024) {
+              ok = false;
+              error = "pagina di ricerca troppo grande";
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (conn) WinHttpCloseHandle(conn);
+    WinHttpCloseHandle(session);
+    if (ok) return true;
+    if (!location.empty()) {
+      if (StartsWith(location, "/"))
+        location = "https://" + hostOnly + location;
+      url = location;
+      continue;
+    }
+    if (error.empty())
+      error = status ? "HTTP " + std::to_string(status) + " dal Web Store"
+                     : "rete non raggiungibile";
+    return false;
+  }
+  error = "troppi redirect dal Web Store";
+  return false;
+}
+void StartExtSearch(const std::string& rawQuery) {
+  std::string query = fbext::Trim(rawQuery);
+  if (query.empty()) {
+    g_extSearchMsg = "Scrivi cosa cercare nel Chrome Web Store.";
+    NotifyExtensions();
+    return;
+  }
+  if (query.size() > 200) query.resize(200);
+  int gen = ++g_extSearchGen;
+  g_extSearchBusy = true;
+  g_extSearchQuery = query;
+  g_extSearchMsg = "Ricerca nel Chrome Web Store…";
+  NotifyExtensions();
+  std::string lang = g_settings.language;
+  std::thread([gen, query, lang]() {
+    ExtSearchDone* done = new ExtSearchDone();
+    done->gen = gen;
+    done->query = query;
+    std::string html;
+    if (FetchExtSearchHtml(query, lang, html, done->error))
+      done->results = ParseExtSearchHtml(html);
+    if (done->results.empty() && done->error.empty())
+      done->error = "nessun risultato leggibile nella pagina ufficiale";
+    LogLine("Ricerca Web Store '" + query + "': " +
+            std::to_string(done->results.size()) + " risultati" +
+            (done->error.empty() ? "" : " (" + done->error + ")"));
+    if (!g_hwnd ||
+        !PostMessageW(g_hwnd, WM_APP_EXT_SEARCH, 0, (LPARAM)done))
+      delete done;
+  }).detach();
+}
+void OnExtSearchDone(ExtSearchDone* done) {
+  if (!done) return;
+  if (done->gen == g_extSearchGen) {
+    g_extSearchBusy = false;
+    g_extSearchDone = true;
+    g_extSearchResults = std::move(done->results);
+    g_extSearchFailed = g_extSearchResults.empty();
+    g_extSearchMsg = g_extSearchFailed
+        ? "Ricerca non riuscita (" + done->error +
+              "). Apri la ricerca nel Web Store e installa da li'."
+        : std::to_string(g_extSearchResults.size()) +
+              " risultati dal Chrome Web Store. Tocca un risultato per "
+              "installarlo (permessi da confermare).";
+    NotifyExtensions();
+  }
+  delete done;
+}
+
+#include "i18n.inc"
+#include "native_ui.inc"
 
 // -------------------------------------------------------------------- finestra
 const UINT_PTR TIMER_LISTS_FIRST = 2;
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  bool handled = false;
+  LRESULT nativeResult = NativeWndProc(hwnd, msg, wParam, lParam, handled);
+  if (handled) return nativeResult;
   switch (msg) {
     case WM_SIZE:
       LayoutTabs();
@@ -2435,20 +5479,27 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                          (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
       mmi->ptMinTrackSize.x = r.right - r.left;
       mmi->ptMinTrackSize.y = r.bottom - r.top;
+      if (!g_osFullscreen) {
+        // Massimizzata = area di lavoro del monitor (taskbar libera),
+        // con titlebar custom senza frame di sistema.
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(monitor, &mi)) {
+          mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+          mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+          mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+          mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+          mmi->ptMaxTrackSize = mmi->ptMaxSize;
+        }
+      }
       return 0;
     }
-    case WM_ERASEBKGND: {
-      RECT r;
-      GetClientRect(hwnd, &r);
-      HBRUSH brush = CreateSolidBrush(RGB(0x20, 0x21, 0x24));
-      FillRect((HDC)wParam, &r, brush);
-      DeleteObject(brush);
-      return 1;
-    }
+    case WM_ERASEBKGND:
+      return 1;  // il paint copre tutto: niente erase = niente flash
     case WM_TIMER:
       if (wParam == TIMER_LISTS_FIRST) {
         KillTimer(hwnd, TIMER_LISTS_FIRST);
-      KillTimer(hwnd, TIMER_UPDATE_FIRST);
         StartListUpdate(false, false, 0);
       } else if (wParam == TIMER_LISTS) {
         StartListUpdate(false, false, 0);
@@ -2456,6 +5507,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         KillTimer(hwnd, TIMER_UPDATE_FIRST);
         if (g_settings.autoUpdateCheck) StartUpdateCheck(false);
         else LogLine("Updater: controllo automatico disattivato");
+      } else {
+        NativeOnTimer(wParam);
       }
       return 0;
     case WM_APP_LISTS_DONE:
@@ -2464,7 +5517,17 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_APP_UPDATE:
       OnUpdateMessage((UpdateEvent*)lParam);
       return 0;
+    case WM_APP_EXT:
+      OnExtEvent((ExtEvent*)lParam);
+      return 0;
+    case WM_APP_EXT_SEARCH:
+      OnExtSearchDone((ExtSearchDone*)lParam);
+      return 0;
+    case WM_APP_ENV_RETRY:
+      if (!g_envReady) StartEnvironment(g_envRetryUseOptions);
+      return 0;
     case WM_DESTROY:
+      NativeBeforeDestroy();
       KillTimer(hwnd, TIMER_LISTS);
       KillTimer(hwnd, TIMER_LISTS_FIRST);
       for (auto& kv : g_tabs) {
@@ -2472,9 +5535,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (kv.second->ctrl) kv.second->ctrl->Close();
       }
       g_tabs.clear();
-      if (g_uiCtrl) g_uiCtrl->Close();
-      g_ui.Reset();
-      g_uiCtrl.Reset();
       g_env.Reset();
       g_hwnd = nullptr;
       PostQuitMessage(0);
@@ -2494,7 +5554,8 @@ bool ShowRuntimeMissing() {
           L"e correggo. In alternativa scarica il runtime gratis da:\n"
           L"https://developer.microsoft.com/microsoft-edge/webview2/\n\n"
           L"Poi riapri FraBrowser.";
-  MessageBoxW(nullptr, text.c_str(), L"FraBrowser", MB_OK | MB_ICONERROR);
+  MessageBoxW(nullptr, TrW(text).c_str(), L"FraBrowser",
+              MB_OK | MB_ICONERROR);
   return false;
 }
 
@@ -2660,7 +5721,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/2.1.0",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.4.5",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -2771,10 +5832,11 @@ bool EnsureRuntimeInstalled(HINSTANCE instance) {
   HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
   HWND label = CreateWindowExW(
       0, L"STATIC",
-      L"Installazione componenti necessari...\n\nFraBrowser sta scaricando "
-      L"e installando il runtime Microsoft Edge WebView2. Ci vuole circa "
-      L"un minuto, non chiudere la finestra. Se Windows chiede conferma "
-      L"amministratore, accettala.",
+      TrW(L"Installazione componenti necessari...\n\nFraBrowser sta "
+          L"scaricando e installando il runtime Microsoft Edge WebView2. "
+          L"Ci vuole circa un minuto, non chiudere la finestra. Se "
+          L"Windows chiede conferma amministratore, accettala.")
+          .c_str(),
       WS_CHILD | WS_VISIBLE, 24, 20, winW - 48, 64, hwnd, nullptr, instance,
       nullptr);
   SendMessageW(label, WM_SETFONT, (WPARAM)font, TRUE);
@@ -2797,18 +5859,33 @@ bool EnsureRuntimeInstalled(HINSTANCE instance) {
   return g_bootstrapOk.load();
 }
 
-// Avvio environment WebView2 con retry robusti. Il test vero e' la
-// creazione dell'environment, non il rilevamento versione: se fallisce
-// si prova userData alternativa, poi bootstrap runtime, poi di nuovo.
-void StartEnvironment(bool alternateUserData);
+// Avvio environment WebView2 con retry robusti SEMPRE sullo stesso
+// profilo stabile (3.0.7): mai una cartella alternativa vuota, che
+// farebbe sparire cookie/login. Se il profilo e' ancora occupato dal
+// processo precedente si aspetta e si riprova li'.
+void ScheduleEnvRetry(bool useOptions, int delayMs, const char* why) {
+  g_envRetryUseOptions = useOptions;
+  LogLine(std::string("Retry environment stesso profilo tra ") +
+          std::to_string(delayMs) + " ms (" + why + ")");
+  std::thread([delayMs]() {
+    Sleep(delayMs);
+    if (g_hwnd) PostMessageW(g_hwnd, WM_APP_ENV_RETRY, 0, 0);
+  }).detach();
+}
 void HandleEnvFailure(HRESULT hr, const char* where) {
   SetErrorDetail(L"creazione environment WebView2 fallita (" +
                  Utf8ToWide(where) + L", tentativo " +
                  std::to_wstring(g_envAttempt) + L"), HRESULT " + HrHex(hr));
   LogRuntimeDiagnostics();
   if (g_envAttempt == 1) {
-    LogLine("Retry environment con cartella userData alternativa");
-    StartEnvironment(true);
+    // Gli argomenti Chromium non devono mai impedire l'avvio, e il
+    // profilo puo' essere ancora occupato dal processo precedente:
+    // aspetta e riprova sullo STESSO profilo, options=nullptr.
+    ScheduleEnvRetry(false, 1500, "fallback argomenti/profilo occupato");
+    return;
+  }
+  if (g_envAttempt == 2) {
+    ScheduleEnvRetry(true, 3000, "profilo stabile, secondo tentativo");
     return;
   }
   if (!g_bootstrapTried) {
@@ -2820,23 +5897,22 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
     StartEnvironment(false);
     return;
   }
-  if (g_envAttempt == 3) {
-    LogLine("Retry post-bootstrap con cartella userData alternativa");
-    StartEnvironment(true);
+  if (g_envAttempt == 4) {
+    ScheduleEnvRetry(false, 5000, "post-bootstrap, stesso profilo");
     return;
   }
   ShowRuntimeMissing();
   if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
 }
-void StartEnvironment(bool alternateUserData) {
+void StartEnvironment(bool useOptions) {
   ++g_envAttempt;
-  const std::wstring userData =
-      g_baseDir + (alternateUserData ? L"\\WebView2-alt" : L"\\WebView2");
+  const std::wstring userData = g_profileDir;  // sempre lo stesso profilo
   EnsureDir(userData);
   LogLine("CreateCoreWebView2EnvironmentWithOptions tentativo " +
           std::to_string(g_envAttempt) +
-          " (browserExecutableFolder=nullptr, options=nullptr), userData=" +
-          WideToUtf8(userData));
+          (useOptions ? " (options con argomenti RAM)"
+                      : " (options=nullptr)") +
+          ", userData=" + WideToUtf8(userData));
   auto* envHandler = MakeHandler<EnvCompletedHandler>(
       [](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
         if (FAILED(hr) || !env) {
@@ -2844,6 +5920,10 @@ void StartEnvironment(bool alternateUserData) {
           return S_OK;
         }
         LogLine("Environment WebView2 creato");
+        LogLine("Profilo in uso: " + WideToUtf8(g_profileDir) +
+                " cookieBytes=" +
+                std::to_string(ProfileCookieBytes(g_profileDir)));
+        CleanupOldExe();  // .old rimosso solo dopo avvio riuscito
         env->AddRef();
         g_env = ComPtr<ICoreWebView2Environment>(env);
         if (g_webview2Version.empty()) {
@@ -2852,23 +5932,74 @@ void StartEnvironment(bool alternateUserData) {
             g_webview2Version = TakeCoString(versionP);
         }
         LogLine("Versione runtime in uso: " + g_webview2Version);
-        CreateUiController();
+        g_envReady = true;
+        PerfMark("environment WebView2 pronto");
+        for (auto& kv : g_tabs) CreateWebController(kv.second);
+        RunPendingClearIfAny();
+        RunPendingExtProfileHosts();
+        NativeEnvironmentReady();
         return S_OK;
       });
-  // Forma piu' semplice documentata: niente opzioni COM fatte a mano.
-  // Nella 2.0.2 passavamo un EnvOptions artigianale (getter che
-  // restituivano nullptr per Language/TargetCompatibleBrowserVersion
-  // non impostati): il loader lo validava e falliva sincrono con
-  // E_INVALIDARG (0x80070057) anche con runtime presente e valido.
-  HRESULT hr = g_createEnv(nullptr, userData.c_str(), nullptr, envHandler);
+  // EnvOptions corretti (getter mai nullptr, stringa vuota allocata:
+  // era quello il bug E_INVALIDARG della 2.0.2). Se comunque la
+  // creazione con options fallisce, HandleEnvFailure riprova con
+  // options=nullptr prima di bootstrap/errori: avvio sempre sicuro.
+  EnvOptions* options = nullptr;
+  if (useOptions) {
+    options = MakeHandler<EnvOptions>();
+    options->put_AdditionalBrowserArguments(BuildBrowserArguments().c_str());
+    options->put_EnableTrackingPrevention(
+        g_settings.trackingPrevention ? TRUE : FALSE);
+    options->put_AreBrowserExtensionsEnabled(
+        g_settings.extensions ? TRUE : FALSE);
+    g_envExtensionsEnabled = g_settings.extensions;
+    // Lingua motore/pagine (Accept-Language): vale dalla creazione
+    // dell'environment, quindi dal riavvio se cambiata a caldo.
+    options->put_Language(Utf8ToWide(LangLocale()).c_str());
+    LogLineW(L"AdditionalBrowserArguments: " + BuildBrowserArguments());
+  }
+  if (!useOptions) g_envExtensionsEnabled = false;
+  HRESULT hr = g_createEnv(nullptr, userData.c_str(), options, envHandler);
+  if (options) ReleaseHandler(options);
   ReleaseHandler(envHandler);
   if (FAILED(hr)) HandleEnvFailure(hr, "sincrono");
+}
+void EnsureEnvironment() {
+  if (g_envReady || g_envRequested) return;
+  g_envRequested = true;
+  PerfMark("environment WebView2 richiesto");
+  StartEnvironment(true);
+}
+void PerfMark(const char* label) {
+  LARGE_INTEGER now{}, freq{};
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&freq);
+  if (!g_perfStartQpc) g_perfStartQpc = now.QuadPart;
+  double ms = freq.QuadPart
+      ? (double)(now.QuadPart - g_perfStartQpc) * 1000.0 / (double)freq.QuadPart
+      : 0;
+  char buf[160];
+  snprintf(buf, sizeof(buf), "Perf: %s a %.1f ms dall'avvio processo", label, ms);
+  LogLine(buf);
 }
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   g_instance = instance;
-  if (cmdLine && strstr(cmdLine, "--fb-relaunch")) Sleep(1200);
+  {
+    LARGE_INTEGER q{};
+    QueryPerformanceCounter(&q);
+    g_perfStartQpc = q.QuadPart;
+  }
+  DWORD relaunchPid = 0;
+  bool isRelaunch = false;
+  if (cmdLine) {
+    const char* marker = strstr(cmdLine, "--fb-relaunch");
+    if (marker) {
+      isRelaunch = true;
+      if (marker[13] == '=') relaunchPid = (DWORD)strtoul(marker + 14, nullptr, 10);
+    }
+  }
   // DPI per-monitor v2 (dinamico: niente dipendenza da header recenti).
   typedef BOOL(WINAPI * SetDpiContextFn)(HANDLE);
   if (SetDpiContextFn fn = (SetDpiContextFn)GetProcAddress(
@@ -2881,12 +6012,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   g_downloadDir = KnownFolder(FOLDERID_Downloads);
   if (local.empty()) { ShowRuntimeMissing(); CoUninitialize(); return 1; }
   g_baseDir = local + L"\\FraBrowser";
-  g_uiDir = g_baseDir + L"\\ui";
+  g_profileDir = g_baseDir + L"\\WebView2";
   g_dataFile = g_baseDir + L"\\frabrowser-data.json";
   g_listCache = g_baseDir + L"\\frabrowser-adblock-lists.json";
   if (g_downloadDir.empty()) g_downloadDir = g_baseDir;
   EnsureDir(g_baseDir);
-  EnsureDir(g_uiDir);
   g_logFile = g_baseDir + L"\\log.txt";
   if (FileSizeOf(g_logFile) > 1024 * 1024) DeleteFileW(g_logFile.c_str());
   {
@@ -2896,7 +6026,66 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
     LogLineW(std::wstring(L"Exe: ") + exePath);
     LogLineW(L"BaseDir: " + g_baseDir);
   }
-  CleanupOldExe();
+  // Riavvio post-update: aspetta l'uscita vera del processo precedente
+  // (che sta chiudendo WebView2 e scaricando i cookie su disco) prima
+  // di toccare il profilo. Prima bastavano 1,2 s fissi: se il vecchio
+  // processo ci metteva di piu', il nuovo trovava il profilo occupato.
+  if (isRelaunch && relaunchPid && relaunchPid != GetCurrentProcessId()) {
+    HANDLE prev = OpenProcess(SYNCHRONIZE, FALSE, relaunchPid);
+    if (prev) {
+      DWORD wait = WaitForSingleObject(prev, 30000);
+      LogLine("Relaunch: attesa processo precedente pid=" +
+              std::to_string(relaunchPid) + " esito=" +
+              std::to_string(wait));
+      CloseHandle(prev);
+    }
+  } else if (isRelaunch) {
+    Sleep(1200);  // argomento legacy senza PID
+  }
+  // Istanza singola sul profilo: due processi sullo stesso userData
+  // WebView2 si contendono cookie/sessioni. Un secondo avvio normale
+  // porta in primo piano la finestra esistente e si chiude.
+  {
+    wchar_t userName[128] = {};
+    DWORD userLen = 128;
+    GetUserNameW(userName, &userLen);
+    std::wstring mutexName =
+        L"Local\\FraBrowser.SingleInstance." + std::wstring(userName);
+    g_instanceMutex = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+    bool already = g_instanceMutex &&
+                   GetLastError() == ERROR_ALREADY_EXISTS;
+    if (g_instanceMutex) {
+      DWORD wait = WaitForSingleObject(g_instanceMutex,
+                                       isRelaunch ? 30000 : 0);
+      if (wait == WAIT_TIMEOUT && !isRelaunch) {
+        HWND existing = FindWindowW(L"FraBrowserWindow", nullptr);
+        if (!existing) existing = FindWindowW(L"FraBrowserBootstrap", nullptr);
+        if (existing) {
+          ShowWindow(existing, SW_RESTORE);
+          SetForegroundWindow(existing);
+        }
+        LogLine("Avvio duplicato: finestra esistente in primo piano, "
+                "profilo non toccato");
+        CoUninitialize();
+        return 0;
+      }
+      if (wait == WAIT_TIMEOUT)
+        LogLine("Relaunch: mutex istanza ancora occupato dopo 30 s, "
+                "proseguo sullo stesso profilo con retry");
+      (void)already;
+    }
+  }
+  {
+    wchar_t exePath[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    std::wstring exeDir = exePath;
+    size_t slash = exeDir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) exeDir = exeDir.substr(0, slash);
+    RecoverProfileIfNeeded(exeDir, roaming);
+  }
+  RestoreDataBackupIfNeeded();
+  // .old NON rimosso qui: resta come rollback finche' la nuova
+  // versione non ha creato l'environment WebView2 con successo.
 
   // Migrazione dati (e cache liste) dalla versione Electron in %APPDATA%.
   if (!roaming.empty()) {
@@ -2910,13 +6099,12 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
       CopyFileW((oldDir + L"\\frabrowser-adblock-lists.json").c_str(),
                 g_listCache.c_str(), TRUE);
   }
-  {
-    std::string content;
-    Json data;
-    if (ReadFileBytes(g_dataFile, content) && ParseJson(content, data))
-      ApplyDataJson(data);
-  }
-  LoadListCache();
+  NativeLoadData();
+  PerfMark("dati caricati");
+  g_blockedDomains = BuiltinStore();
+  g_listInfo.count = (int64_t)g_blockedDomains.size();
+  g_listInfo.updated = 0;
+  g_listInfo.source = "incorporata";
 
   // Estrazione loader + UI incorporati. Il loader viene verificato byte
   // per byte: una copia vecchia/corrupta/bloccata non deve far fallire
@@ -2945,10 +6133,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   };
   std::wstring loaderPath = g_baseDir + L"\\WebView2Loader.dll";
   extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader.dll");
-  if (kIndexHtmlSize > 0)
-    WriteFileBytes(g_uiDir + L"\\index.html", kIndexHtml, kIndexHtmlSize);
-  if (kNewtabHtmlSize > 0)
-    WriteFileBytes(g_uiDir + L"\\newtab.html", kNewtabHtml, kNewtabHtmlSize);
 
   HMODULE loader = LoadLibraryExW(
       loaderPath.c_str(), nullptr,
@@ -2956,8 +6140,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-2.1.0.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-2.1.0.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.4.5.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.4.5.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -2985,19 +6169,23 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   }
   // Solo diagnostica: il gate vero e' la creazione dell'environment
   // (StartEnvironment), con bootstrap runtime solo se quella fallisce.
-  RuntimeAvailable(true);
-  LogRuntimeDiagnostics();
+  // Niente diagnostica registro/file a ogni avvio: solo su errore.
+  RuntimeAvailable(false);
 
   WNDCLASSW wc{};
-  wc.style = CS_HREDRAW | CS_VREDRAW;
+  // Niente CS_HREDRAW/CS_VREDRAW: ridisegno totale a ogni resize.
+  wc.style = 0;
   wc.lpfnWndProc = WndProc;
   wc.hInstance = instance;
   wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
   wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-  wc.hbrBackground = CreateSolidBrush(RGB(0x20, 0x21, 0x24));
+  wc.hbrBackground = nullptr;  // WM_ERASEBKGND gestito: return 1
   wc.lpszClassName = L"FraBrowserWindow";
   RegisterClassW(&wc);
-  const DWORD style = WS_OVERLAPPEDWINDOW;
+  // WS_CLIPCHILDREN: il paint della chrome non copre mai overlay,
+  // controlli e pagina WebView (causa lampeggio 3.0.0).
+  const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN |
+                      WS_CLIPSIBLINGS;
   typedef UINT(WINAPI * GetDpiForSystemFn)();
   UINT sysDpi = 96;
   if (GetDpiForSystemFn fn = (GetDpiForSystemFn)GetProcAddress(
@@ -3013,19 +6201,20 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"FraBrowser", style, x, y,
                            winW, winH, nullptr, nullptr, instance, nullptr);
   if (!g_hwnd) { CoUninitialize(); return 1; }
+  NativeCreateControls();
+  PerfMark("controlli creati");
+  NativeStartBrowser();
   ShowWindow(g_hwnd, showCmd);
   UpdateWindow(g_hwnd);
+  PerfMark("finestra UI nativa visibile");
+  StartListCacheLoadAsync();
 
-  // Niente AdditionalBrowserArguments: l'environment si crea con
-  // options=nullptr (vedi StartEnvironment). Gli argomenti Chromium
-  // (--disable-features/--disable-gpu) non sono applicabili dopo la
-  // creazione via settings WebView2, quindi per ora non vengono
-  // passati: priorita' all'avvio affidabile.
-  if (!g_settings.hardwareAcceleration)
-    LogLine("Nota: accelerazione hardware disattivata nelle impostazioni, "
-            "ma --disable-gpu non applicato (environment senza options)");
-
-  StartEnvironment(false);
+  LogLine(std::string("Accelerazione hardware: ") +
+          (g_settings.lightMode ? "modalita leggera (GPU software)"
+             : g_settings.hardwareAcceleration ? "attiva (GPU separata)"
+                                           : "disattivata (--disable-gpu)"));
+  // Environment WebView2 solo se serve gia' una pagina web: con Nuova
+  // scheda iniziale non nasce nessun processo msedgewebview2.
   SetTimer(g_hwnd, TIMER_LISTS_FIRST, 45000, nullptr);
   SetTimer(g_hwnd, TIMER_UPDATE_FIRST, 8000, nullptr);
   SetTimer(g_hwnd, TIMER_LISTS, 6 * 60 * 60 * 1000, nullptr);
