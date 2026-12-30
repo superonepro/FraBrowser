@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.9 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.10 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.9 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.10 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,12 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.10: niente crash aprendo il menu Estensioni.
+- Causa: da Nuova scheda il refresh lista rientrava in se stesso
+  all'infinito tramite il profilo temporaneo (stack overflow),
+  proprio ora che il motore parte con le estensioni.
+- Ora il refresh usa direttamente il profilo temporaneo pronto e
+  un guard blocca eventuali rientri ricorsivi; log di apertura.
 Novita 3.5.9: EnvOptions corrette, estensioni davvero attive.
 - Log reale: options sempre E_INVALIDARG immediato, nullptr ok.
   Causa: TargetCompatibleBrowserVersion vuota allocata dal getter;

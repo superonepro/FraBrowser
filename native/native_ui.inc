@@ -6653,7 +6653,7 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
   int viewH = pr.bottom - top - S(12);
   size_t count = g_extShowResults ? g_extSearchResults.size()
                                   : g_extensions.size();
-  g_panelContentH = (int)count * itemH + S(12);
+  g_panelContentH = (int)std::min<size_t>(count, 10000) * std::max(1, itemH) + S(12);
   g_panelScroll = std::max(0, std::min(g_panelScroll,
                                        std::max(0, g_panelContentH - viewH)));
   if (count == 0) {
@@ -9733,6 +9733,7 @@ void HandleHit(const Hit& hit, bool overlay) {
       CreateUiTab("view-source:" + active->url, false, true,
                   active->incognito, active->profile);
   } else if (id == "menu-extensions") {
+    LogLine("Estensioni: apertura pannello da menu");
     SetMenu(false);
     // Non cancellare l'ultimo esito: deve restare leggibile.
     SetPanel(PanelKind::Extensions);
@@ -9880,6 +9881,7 @@ void HandleHit(const Hit& hit, bool overlay) {
   } else if (id == "ext-icon" || id == "extension-action") {
     if (hit.data >= 0) OpenExtensionAction((size_t)hit.data);
   } else if (id == "ext-puzzle") {
+    LogLine("Estensioni: apertura pannello da puzzle toolbar");
     g_extShowResults = false;
     g_panelScroll = 0;
     SetPanel(PanelKind::Extensions);

@@ -12,7 +12,7 @@ Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla p
 
 ## Funzioni
 
-- Interfaccia interamente nativa Windows moderna (Win32/GDI+ con anti-aliasing, icone vettoriali, ombre morbide, Poppins incorporato; 3.5.9): WebView2 solo per le pagine web, environment precaricato in idle/intent (disattivabile)
+- Interfaccia interamente nativa Windows moderna (Win32/GDI+ con anti-aliasing, icone vettoriali, ombre morbide, Poppins incorporato; 3.5.10): WebView2 solo per le pagine web, environment precaricato in idle/intent (disattivabile)
 - Schede multiple con animazioni nella titlebar integrata stile Chrome, stessa riga dei pulsanti finestra; barra indirizzi con ricerca
 - Tema scuro grigio (non blu), tema chiaro e sistema; vero schermo intero OS per i video (Esc esce, finestra ripristinata)
 - Nuova scheda con saluto, ricerca centrale e scorciatoie personalizzabili

@@ -1,4 +1,4 @@
-// FraBrowser 3.5.9 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.10 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -48,8 +48,9 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "report_logic.h"
 #include "default_browser.h"
 #include "env_logic.h"
+#include "ext_refresh_logic.h"
 
-const char* const kAppVersion = "3.5.9";
+const char* const kAppVersion = "3.5.10";
 
 namespace {
 
@@ -3025,7 +3026,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.9", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.10", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3472,7 +3473,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.9 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.10 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4642,8 +4643,26 @@ bool ParseManifest(
     const std::function<bool(const std::string&, std::string&)>& readFile,
     ManifestInfo& info, std::string& error);
 void RefreshExtensions() {
+  // Guard anti-ricorsione (3.5.10): da Nuova scheda il callback del
+  // profilo temporaneo richiama RefreshExtensions, ma CurrentExtContext
+  // senza scheda web non vede quel profilo: prima si rientrava in
+  // WithExtProfile con callback sincrono infinito -> stack overflow
+  // appena si apriva il menu Estensioni (motore ora attivo, 3.5.9).
+  static int refreshDepth = 0;
+  if (!fbextrefresh::RefreshAllowed(refreshDepth)) {
+    LogLine("Estensioni: RefreshExtensions ricorsivo bloccato");
+    return;
+  }
+  ++refreshDepth;
+  struct DepthGuard { int& d; ~DepthGuard() { --d; } } depthGuard{refreshDepth};
   CleanupExtStaging();
   ExtContext ctx = CurrentExtContext();
+  if (!ctx.profile && !ctx.incognito) {
+    ExtContext host = ExtHostContext();
+    if (fbextrefresh::UseHostProfile(false, ctx.incognito, !!host.profile,
+                                      host.profileName == g_activeWebProfile))
+      ctx = host;
+  }
   std::vector<ExtMetadata> metadata = LoadExtMetadata();
   // In incognito non mostrare/gestire i metadata del profilo
   // principale: sentinella che non combacia con nessun profilo vero.
@@ -4708,17 +4727,20 @@ void RefreshExtensions() {
     return;
   }
   auto* h = MakeHandler<ExtensionListHandler>(
-      [metadata, profileName](HRESULT hr,
+      [metadata, profileName, keepProfile = ctx.profile](HRESULT hr,
                               ICoreWebView2BrowserExtensionList* list)
           -> HRESULT {
         if (FAILED(hr) || !list)
           LogLine("Estensioni: GetBrowserExtensions fallito hr=" +
                   WideToUtf8(HrHex(hr)) +
                   " (motore senza estensioni?)");
+        LogLine("Estensioni: callback lista profilo hr=" +
+                WideToUtf8(HrHex(hr)));
         std::vector<ExtensionItem> items;
         if (SUCCEEDED(hr) && list) {
           UINT32 count = 0;
           list->get_Count(&count);
+          if (count > 1000) count = 1000;  // cap anti-dati corrotti
           for (UINT32 i = 0; i < count; ++i) {
             ComPtr<ICoreWebView2BrowserExtension> ext;
             if (FAILED(list->GetValueAtIndex(i, ext.Out())) || !ext)
@@ -4804,7 +4826,11 @@ void RefreshExtensions() {
         NotifyExtensions();
         return S_OK;
       });
-  ctx.profile->GetBrowserExtensions(h);
+  LogLine("Estensioni: richiesta lista profilo");
+  HRESULT listHr = ctx.profile->GetBrowserExtensions(h);
+  if (FAILED(listHr))
+    LogLine("Estensioni: GetBrowserExtensions sincrono fallito hr=" +
+            WideToUtf8(HrHex(listHr)));
   ReleaseHandler(h);
 }
 
@@ -4980,7 +5006,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.9 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.10 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6220,7 +6246,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.9 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.10 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6650,7 +6676,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.9",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.10",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7174,8 +7200,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.9.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.9.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.10.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.10.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
