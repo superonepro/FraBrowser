@@ -1,4 +1,4 @@
-// FraBrowser 3.5.8 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.9 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -49,7 +49,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "default_browser.h"
 #include "env_logic.h"
 
-const char* const kAppVersion = "3.5.8";
+const char* const kAppVersion = "3.5.9";
 
 namespace {
 
@@ -803,7 +803,7 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 void EnsureEnvironment(const char* reason = "pagina");
 void PrewarmEnvironment(const char* reason);
 bool NativeIsProfileLocked();
-void StartEnvironment(bool useOptions);
+void StartEnvironment(int mode);
 void CleanupOldExe();
 void PerfMark(const char* label);
 void PerfDuration(const char* label, int64_t startUs);
@@ -1163,7 +1163,8 @@ const UINT WM_APP_UPDATE = WM_APP + 2;
 const UINT WM_APP_EXT = WM_APP + 3;  // job estensioni Web Store (3.2.0)
 const UINT WM_APP_EXT_SEARCH = WM_APP + 4;  // ricerca Web Store (3.2.1)
 const UINT WM_APP_ENV_RETRY = WM_APP + 51;
-bool g_envRetryUseOptions = false;
+int g_envRetryMode = 0;
+int g_envCurrentMode = 0;
 const UINT_PTR TIMER_LISTS = 1;
 const UINT_PTR TIMER_UPDATE_FIRST = 3;
 const UINT_PTR TIMER_PREWARM = 4;
@@ -1477,7 +1478,9 @@ struct EnvOptions : ICoreWebView2EnvironmentOptions,
                     ICoreWebView2EnvironmentOptions3,
                     ICoreWebView2EnvironmentOptions4,
                     ICoreWebView2EnvironmentOptions5,
-                    ICoreWebView2EnvironmentOptions6 {
+                    ICoreWebView2EnvironmentOptions6,
+                    ICoreWebView2EnvironmentOptions7,
+                    ICoreWebView2EnvironmentOptions8 {
   std::atomic<long> ref{1};
   void (*deleter)(void*) = nullptr;
   std::wstring additionalArgs, language, targetVersion;
@@ -1487,17 +1490,44 @@ struct EnvOptions : ICoreWebView2EnvironmentOptions,
   BOOL customCrash = FALSE;
   BOOL trackingPrevention = TRUE;
   BOOL extensionsEnabled = FALSE;
-  static const std::wstring& EmptyString() {
-    static const std::wstring empty;
-    return empty;
+  COREWEBVIEW2_CHANNEL_SEARCH_KIND channelSearchKind =
+      COREWEBVIEW2_CHANNEL_SEARCH_KIND_MOST_STABLE;
+  COREWEBVIEW2_RELEASE_CHANNELS releaseChannels =
+      (COREWEBVIEW2_RELEASE_CHANNELS)(
+          COREWEBVIEW2_RELEASE_CHANNELS_STABLE |
+          COREWEBVIEW2_RELEASE_CHANNELS_BETA |
+          COREWEBVIEW2_RELEASE_CHANNELS_DEV |
+          COREWEBVIEW2_RELEASE_CHANNELS_CANARY);
+  COREWEBVIEW2_SCROLLBAR_STYLE scrollbarStyle =
+      COREWEBVIEW2_SCROLLBAR_STYLE_DEFAULT;
+  std::vector<ComPtr<ICoreWebView2CustomSchemeRegistration>> schemes;
+  EnvOptions() {
+    // 3.5.9 root cause E_INVALIDARG: la vecchia implementazione
+    // restituiva TargetCompatibleBrowserVersion="" allocata. L'SDK
+    // ufficiale inizializza sempre una versione valida; una stringa
+    // vuota viene rifiutata dal loader. Usa il runtime rilevato (mai
+    // una versione SDK futura rispetto al runtime installato).
+    std::wstring runtime = Utf8ToWide(g_webview2Version);
+    bool valid = !runtime.empty();
+    for (wchar_t c : runtime)
+      if (!((c >= L'0' && c <= L'9') || c == L'.')) valid = false;
+    targetVersion = valid ? runtime : L"120.0.0.0";
+    hasTarget = true;
   }
   static HRESULT CopyOut(const std::wstring& v, bool has, LPWSTR* out) {
     if (!out) return E_POINTER;
-    const std::wstring& value = has ? v : EmptyString();
-    size_t bytes = (value.size() + 1) * sizeof(wchar_t);
+    // Come WebView2EnvironmentOptions.h: proprieta' non impostata =
+    // nullptr con S_OK, MAI stringa vuota allocata.
+    if (!has || v.empty()) { *out = nullptr; return S_OK; }
+    size_t bytes = (v.size() + 1) * sizeof(wchar_t);
     *out = (LPWSTR)CoTaskMemAlloc(bytes);
     if (!*out) return E_OUTOFMEMORY;
-    memcpy(*out, value.c_str(), bytes);
+    memcpy(*out, v.c_str(), bytes);
+    return S_OK;
+  }
+  static HRESULT SetString(std::wstring& dst, bool& has, LPCWSTR v) {
+    has = v != nullptr && v[0] != L'\0';
+    dst = has ? v : L"";
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
@@ -1514,6 +1544,10 @@ struct EnvOptions : ICoreWebView2EnvironmentOptions,
       *ppv = static_cast<ICoreWebView2EnvironmentOptions5*>(this);
     else if (riid == IID_ICoreWebView2EnvironmentOptions6)
       *ppv = static_cast<ICoreWebView2EnvironmentOptions6*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions7)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions7*>(this);
+    else if (riid == IID_ICoreWebView2EnvironmentOptions8)
+      *ppv = static_cast<ICoreWebView2EnvironmentOptions8*>(this);
     else { *ppv = nullptr; return E_NOINTERFACE; }
     AddRef();
     return S_OK;
@@ -1528,56 +1562,106 @@ struct EnvOptions : ICoreWebView2EnvironmentOptions,
     return CopyOut(additionalArgs, hasArgs, v);
   }
   HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR v) override {
-    hasArgs = v != nullptr; additionalArgs = v ? v : L""; return S_OK;
+    return SetString(additionalArgs, hasArgs, v);
   }
   HRESULT STDMETHODCALLTYPE get_Language(LPWSTR* v) override {
     return CopyOut(language, hasLanguage, v);
   }
   HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR v) override {
-    hasLanguage = v != nullptr; language = v ? v : L""; return S_OK;
+    return SetString(language, hasLanguage, v);
   }
   HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR* v) override {
     return CopyOut(targetVersion, hasTarget, v);
   }
   HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR v) override {
-    hasTarget = v != nullptr; targetVersion = v ? v : L""; return S_OK;
+    // Mai vuota: ricadi sulla versione valida di default.
+    if (!v || !v[0]) {
+      EnvOptions fresh;
+      targetVersion = fresh.targetVersion;
+      hasTarget = true;
+      return S_OK;
+    }
+    return SetString(targetVersion, hasTarget, v);
   }
   HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL* v) override {
     if (!v) return E_POINTER; *v = allowSso; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL v) override {
-    allowSso = v; return S_OK;
+    allowSso = v ? TRUE : FALSE; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_ExclusiveUserDataFolderAccess(BOOL* v) override {
     if (!v) return E_POINTER; *v = exclusiveFolder; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE put_ExclusiveUserDataFolderAccess(BOOL v) override {
-    exclusiveFolder = v; return S_OK;
+    exclusiveFolder = v ? TRUE : FALSE; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_IsCustomCrashReportingEnabled(BOOL* v) override {
     if (!v) return E_POINTER; *v = customCrash; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE put_IsCustomCrashReportingEnabled(BOOL v) override {
-    customCrash = v; return S_OK;
+    customCrash = v ? TRUE : FALSE; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetCustomSchemeRegistrations(
       UINT32* count, ICoreWebView2CustomSchemeRegistration*** regs) override {
     if (!count || !regs) return E_POINTER;
-    *count = 0; *regs = nullptr; return S_OK;
+    *count = 0; *regs = nullptr;
+    if (schemes.empty()) return S_OK;
+    *regs = (ICoreWebView2CustomSchemeRegistration**)CoTaskMemAlloc(
+        schemes.size() * sizeof(ICoreWebView2CustomSchemeRegistration*));
+    if (!*regs) return E_OUTOFMEMORY;
+    for (size_t i = 0; i < schemes.size(); ++i) {
+      (*regs)[i] = schemes[i].Get();
+      if ((*regs)[i]) (*regs)[i]->AddRef();
+    }
+    *count = (UINT32)schemes.size();
+    return S_OK;
   }
   HRESULT STDMETHODCALLTYPE SetCustomSchemeRegistrations(
-      UINT32, ICoreWebView2CustomSchemeRegistration**) override { return S_OK; }
+      UINT32 count, ICoreWebView2CustomSchemeRegistration** regs) override {
+    if (count && !regs) return E_POINTER;
+    schemes.clear();
+    for (UINT32 i = 0; i < count; ++i)
+      if (regs[i]) {
+        regs[i]->AddRef();
+        schemes.push_back(ComPtr<ICoreWebView2CustomSchemeRegistration>(regs[i]));
+      }
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE get_EnableTrackingPrevention(BOOL* v) override {
     if (!v) return E_POINTER; *v = trackingPrevention; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE put_EnableTrackingPrevention(BOOL v) override {
-    trackingPrevention = v; return S_OK;
+    trackingPrevention = v ? TRUE : FALSE; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_AreBrowserExtensionsEnabled(BOOL* v) override {
     if (!v) return E_POINTER; *v = extensionsEnabled; return S_OK;
   }
   HRESULT STDMETHODCALLTYPE put_AreBrowserExtensionsEnabled(BOOL v) override {
-    extensionsEnabled = v; return S_OK;
+    extensionsEnabled = v ? TRUE : FALSE; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_ChannelSearchKind(
+      COREWEBVIEW2_CHANNEL_SEARCH_KIND* v) override {
+    if (!v) return E_POINTER; *v = channelSearchKind; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_ChannelSearchKind(
+      COREWEBVIEW2_CHANNEL_SEARCH_KIND v) override {
+    channelSearchKind = v; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_ReleaseChannels(
+      COREWEBVIEW2_RELEASE_CHANNELS* v) override {
+    if (!v) return E_POINTER; *v = releaseChannels; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_ReleaseChannels(
+      COREWEBVIEW2_RELEASE_CHANNELS v) override {
+    releaseChannels = v; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_ScrollBarStyle(
+      COREWEBVIEW2_SCROLLBAR_STYLE* v) override {
+    if (!v) return E_POINTER; *v = scrollbarStyle; return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_ScrollBarStyle(
+      COREWEBVIEW2_SCROLLBAR_STYLE v) override {
+    scrollbarStyle = v; return S_OK;
   }
 };
 
@@ -2941,7 +3025,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.8", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.9", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3388,7 +3472,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.8 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.9 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4134,7 +4218,9 @@ void RunExtProfileWaiters() {
     if (!ctx.profile && !ctx.incognito &&
         waiter.first == g_activeWebProfile)
       ctx = ExtHostContext();
-    waiter.second(ctx);
+    try { waiter.second(ctx); } catch (const std::exception& e) {
+      LogLine(std::string("Estensioni: eccezione waiter: ") + e.what());
+    } catch (...) { LogLine("Estensioni: eccezione waiter sconosciuta"); }
   }
 }
 void WithExtProfile(
@@ -4188,7 +4274,7 @@ void WithExtProfile(
         RunExtProfileWaiters();
         return S_OK;
       });
-  bool usedOptions = false;
+  bool started = false;
   ComPtr<ICoreWebView2Environment10> env10 =
       QueryTo<ICoreWebView2Environment10>(g_env.Get(),
                                           IID_ICoreWebView2Environment10);
@@ -4198,21 +4284,50 @@ void WithExtProfile(
       opts) {
     opts->put_ProfileName(Utf8ToWide(profileName).c_str());
     opts->put_IsInPrivateModeEnabled(FALSE);
-    usedOptions = SUCCEEDED(env10->CreateCoreWebView2ControllerWithOptions(
-        container ? container : g_hwnd, opts.Get(), h));
+    HRESULT hr = env10->CreateCoreWebView2ControllerWithOptions(
+        container ? container : g_hwnd, opts.Get(), h);
+    started = SUCCEEDED(hr);
+    if (!started)
+      LogLine("Estensioni: controller con options sincrono fallito hr=" +
+              WideToUtf8(HrHex(hr)) + ", fallback handler fresco");
   }
-  if (!usedOptions) {
+  ReleaseHandler(h);
+  if (!started) {
+    // Handler FRESCO: riusare lo stesso dopo un fallimento sincrono
+    // puo' dare doppia callback/container gia' distrutto.
+    auto* h2 = MakeHandler<CtrlCompletedHandler>(
+        [container, profileName](HRESULT hr,
+                                 ICoreWebView2Controller* ctrl) -> HRESULT {
+          g_extProfileHostCreating = false;
+          g_extProfileHostCreatingFor.clear();
+          if (SUCCEEDED(hr) && ctrl) {
+            auto host = std::make_unique<ExtProfileHost>();
+            ctrl->AddRef();
+            host->ctrl = ComPtr<ICoreWebView2Controller>(ctrl);
+            host->container = container;
+            host->profileName = profileName;
+            g_extProfileHost = std::move(host);
+            LogLine("Estensioni: profilo temporaneo pronto (fallback)");
+          } else {
+            LogLine("Estensioni: controller fallback fallito hr=" +
+                    WideToUtf8(HrHex(hr)));
+            if (container) DestroyWindow(container);
+          }
+          RunExtProfileWaiters();
+          return S_OK;
+        });
     HRESULT hr = g_env->CreateCoreWebView2Controller(
-        container ? container : g_hwnd, h);
+        container ? container : g_hwnd, h2);
+    ReleaseHandler(h2);
     if (FAILED(hr)) {
       g_extProfileHostCreating = false;
+      g_extProfileHostCreatingFor.clear();
       LogLine("Estensioni: creazione controller fallita hr=" +
               WideToUtf8(HrHex(hr)));
       if (container) DestroyWindow(container);
       RunExtProfileWaiters();
     }
   }
-  ReleaseHandler(h);
 }
 void RunPendingExtProfileHosts() {
   if (g_extProfileWaiters.empty() || g_extProfileHostCreating) return;
@@ -4441,6 +4556,7 @@ std::string ExtDiagnosticsText() {
   out += g_activeWebProfile.empty() ? "principale" : g_activeWebProfile;
   out += ", installate " + std::to_string(g_extensions.size());
   out += ", tentativi motore " + std::to_string(g_envAttempt);
+  out += ", modo motore " + std::string(fbenv::EnvModeName(g_envCurrentMode));
   if (g_envFallbackUsed) out += ", FALLBACK senza options";
   if (FAILED(g_envLastHr))
     out += ", ultimo errore motore HRESULT " +
@@ -4454,8 +4570,10 @@ std::string ExtDiagnosticsText() {
 }
 void OpenExtLogFile() {
   LogLine("Estensioni diagnostica: " + ExtDiagnosticsText());
-  ShellExecuteW(g_hwnd, L"open", g_logFile.c_str(), nullptr, nullptr,
-                SW_SHOWNORMAL);
+  HINSTANCE r = ShellExecuteW(g_hwnd, L"open", g_logFile.c_str(), nullptr,
+                              nullptr, SW_SHOWNORMAL);
+  LogLine("Estensioni: apertura log ShellExecute=" +
+          std::to_string((intptr_t)r));
 }
 // Icone toolbar senza avviare WebView2: all'avvio (Nuova scheda
 // leggerissima) la lista viene dai metadata su disco; la lista vera
@@ -4862,7 +4980,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.8 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.9 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5025,6 +5143,8 @@ struct ExtJob {
   std::wstring finalFolder;     // assoluto, dopo estrazione
   std::string finalFolderRel;   // "id/versione[-suffisso]"
   std::string error;
+  std::atomic<bool> finished{false};
+  std::atomic<int> stage{0};
 };
 struct ExtEvent {
   int stage = 0;  // 0 progresso, 1 scaricato, 2 estratto, 3 fallito
@@ -5043,6 +5163,12 @@ void PostExtEvent(int stage, int pct, ExtJob* job) {
   }
 }
 void FinishExtJob(ExtJob* job) {
+  if (!job) return;
+  if (job->finished.exchange(true)) {
+    LogLine("Estensioni: FinishExtJob duplicato ignorato id=" + job->id);
+    return;
+  }
+  LogLine("Estensioni: job finito id=" + job->id);
   g_extBusy.store(false);
   g_extensionBusy = false;
   delete job;
@@ -5355,6 +5481,7 @@ void ConfirmExtJob(ExtJob* job) {
   }
   SetExtMsg("Installazione in corso: " + name + " v" + info.version + "...");
   std::thread([job]() {
+   try {
     std::string error;
     if (!ExtractExtJob(job, error)) {
       job->error = error;
@@ -5362,6 +5489,15 @@ void ConfirmExtJob(ExtJob* job) {
       return;
     }
     PostExtEvent(2, 0, job);
+   } catch (const std::exception& e) {
+     job->error = std::string("eccezione estrazione: ") + e.what();
+     LogLine("Estensioni: " + job->error);
+     PostExtEvent(3, 0, job);
+   } catch (...) {
+     job->error = "eccezione sconosciuta estrazione";
+     LogLine("Estensioni: " + job->error);
+     PostExtEvent(3, 0, job);
+   }
   }).detach();
 }
 // Nuova estensione: icona subito in toolbar (se i pin sono gia'
@@ -5491,8 +5627,15 @@ void AddExtJobToProfile(ExtJob* job) {
                   FinishExtJob(job);
                   return S_OK;
                 });
-            ctx2.profile->AddBrowserExtension(oldFolder.c_str(), rh);
+            HRESULT rbHr =
+                ctx2.profile->AddBrowserExtension(oldFolder.c_str(), rh);
             ReleaseHandler(rh);
+            if (FAILED(rbHr)) {
+              SetExtMsg(message);
+              ToastToUi("Estensione non installata", message);
+              RefreshExtensions();
+              FinishExtJob(job);
+            }
             return S_OK;
           }
         }
@@ -5502,12 +5645,25 @@ void AddExtJobToProfile(ExtJob* job) {
         FinishExtJob(job);
         return S_OK;
       });
-  ctx.profile->AddBrowserExtension(job->finalFolder.c_str(), h);
+  LogLine("Estensioni: AddBrowserExtension id=" + job->id +
+          " cartella=" + job->finalFolderRel);
+  HRESULT addHr = ctx.profile->AddBrowserExtension(job->finalFolder.c_str(), h);
   ReleaseHandler(h);
+  if (FAILED(addHr)) {
+    LogLine("Estensioni: AddBrowserExtension sincrono fallito hr=" +
+            WideToUtf8(HrHex(addHr)));
+    DeleteTree(job->finalFolder);
+    SetExtMsg("Installazione fallita: WebView2 ha rifiutato l'estensione "
+              "(HRESULT " + WideToUtf8(HrHex(addHr)) + ").");
+    ToastToUi("Estensione non installata", g_extensionMsg);
+    RefreshExtensions();
+    FinishExtJob(job);
+  }
 }
 void OnExtEvent(ExtEvent* ev) {
   if (!ev) return;
   ExtJob* job = ev->job;
+  try {
   int stage = ev->stage;
   int pct = ev->pct;
   delete ev;
@@ -5518,14 +5674,23 @@ void OnExtEvent(ExtEvent* ev) {
   }
   if (!job) return;
   if (stage == 1) {
-    ConfirmExtJob(job);
+    ExtJob* owned = job; job = nullptr;  // ownership a Confirm/thread
+    ConfirmExtJob(owned);
   } else if (stage == 2) {
-    AddExtJobToProfile(job);
+    ExtJob* owned = job; job = nullptr;  // ownership a Add/callback
+    AddExtJobToProfile(owned);
   } else {
     SetExtMsg("Installazione fallita: " + job->error);
     ToastToUi("Estensione non installata", job->error);
     RefreshExtensions();
     FinishExtJob(job);
+  }
+  } catch (const std::exception& e) {
+    LogLine(std::string("Estensioni: eccezione OnExtEvent: ") + e.what());
+    if (job) FinishExtJob(job);
+  } catch (...) {
+    LogLine("Estensioni: eccezione sconosciuta OnExtEvent");
+    if (job) FinishExtJob(job);
   }
 }
 // Avvio installazione/aggiornamento da Web Store (thread UI).
@@ -5559,6 +5724,7 @@ void BeginWebStoreInstall(const std::string& id, bool isUpdate,
   LogLine("Estensione Web Store: download " + id +
           (isUpdate ? " (aggiornamento)" : ""));
   std::thread([job]() {
+   try {
     int lastPct = -1;
     CrxDownload dl = DownloadCrxHttps(
         CrxDownloadUrl(job->id), 100u * 1024 * 1024,
@@ -5586,6 +5752,15 @@ void BeginWebStoreInstall(const std::string& id, bool isUpdate,
             job->info.version + " bytes=" +
             std::to_string(job->crx.size()));
     PostExtEvent(1, 0, job);
+   } catch (const std::exception& e) {
+     job->error = std::string("eccezione download/validazione: ") + e.what();
+     LogLine("Estensioni: " + job->error);
+     PostExtEvent(3, 0, job);
+   } catch (...) {
+     job->error = "eccezione sconosciuta download/validazione";
+     LogLine("Estensioni: " + job->error);
+     PostExtEvent(3, 0, job);
+   }
   }).detach();
 }
 void StartWebStoreInstall(const std::string& id, bool isUpdate) {
@@ -5694,8 +5869,14 @@ void AddExtensionFromFolderWithContext(const std::wstring& folder,
         RefreshExtensions();
         return S_OK;
       });
-  ctx.profile->AddBrowserExtension(folder.c_str(), h);
+  HRESULT addHr = ctx.profile->AddBrowserExtension(folder.c_str(), h);
   ReleaseHandler(h);
+  if (FAILED(addHr)) {
+    SetExtMsg("Aggiunta fallita: WebView2 ha rifiutato la cartella "
+              "(HRESULT " + WideToUtf8(HrHex(addHr)) + ").");
+    ToastToUi("Estensione non aggiunta", g_extensionMsg);
+    RefreshExtensions();
+  }
 }
 void AddExtensionFromFolder(const std::wstring& folder) {
   SetExtMsg("Preparazione aggiunta estensione da cartella…");
@@ -6039,7 +6220,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.8 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.9 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6269,7 +6450,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       OnExtSearchDone((ExtSearchDone*)lParam);
       return 0;
     case WM_APP_ENV_RETRY:
-      if (!g_envReady) StartEnvironment(g_envRetryUseOptions);
+      if (!g_envReady) StartEnvironment(g_envRetryMode);
       return 0;
     case WM_DESTROY:
       NativeBeforeDestroy();
@@ -6469,7 +6650,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.8",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.9",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6611,8 +6792,8 @@ bool EnsureRuntimeInstalled(HINSTANCE instance) {
 // profilo stabile (3.0.7): mai una cartella alternativa vuota, che
 // farebbe sparire cookie/login. Se il profilo e' ancora occupato dal
 // processo precedente si aspetta e si riprova li'.
-void ScheduleEnvRetry(bool useOptions, int delayMs, const char* why) {
-  g_envRetryUseOptions = useOptions;
+void ScheduleEnvRetry(int mode, int delayMs, const char* why) {
+  g_envRetryMode = mode;
   LogLine(std::string("Retry environment stesso profilo tra ") +
           std::to_string(delayMs) + " ms (" + why + ")");
   std::thread([delayMs]() {
@@ -6630,7 +6811,7 @@ void ScheduleEnvRetry(bool useOptions, int delayMs, const char* why) {
 bool EnvErrorIsLingeringProcess(HRESULT hr) {
   return fbenv::IsLingeringProcessError((int32_t)hr);
 }
-void HandleEnvFailure(HRESULT hr, const char* where) {
+void HandleEnvFailure(HRESULT hr, const char* where, int failedMode) {
   g_envLastHr = hr;
   if (!g_envFirstFailUs) g_envFirstFailUs = PerfNowUs();
   SetErrorDetail(L"creazione environment WebView2 fallita (" +
@@ -6662,66 +6843,54 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
     bool ok = EnsureRuntimeInstalled(g_instance);
     LogLine(std::string("Bootstrap runtime esito: ") + (ok ? "ok" : "fallito"));
     if (g_hwnd) { ShowWindow(g_hwnd, SW_SHOW); UpdateWindow(g_hwnd); }
-    StartEnvironment(true);
+    StartEnvironment(0);
     return;
   }
-  // 3.5.8: con le estensioni attive e un processo precedente con
-  // options diverse, riprova CON options finche' quel processo non
-  // muore (budget ~45 s, UI viva, messaggio nel pannello). Il vecchio
-  // fallback dopo 4 tentativi (~7,5 s) agganciava il processo senza
-  // estensioni e la sessione restava degradata: installazione
-  // impossibile e loop di riavvii. Fallback senza options solo a
-  // budget esaurito, o subito per errori non da processo precedente
-  // (options davvero rifiutate: meglio pagine senza estensioni che
-  // browser bloccato), o se le estensioni sono spente dall'utente.
-  const double failSecs =
-      (PerfNowUs() - g_envFirstFailUs) / 1000000.0;
-  if (fbenv::ShouldRetryWithOptions(g_settings.extensions, (int32_t)hr,
-                                    failSecs, g_envFallbackUsed)) {
+  // 3.5.9 ladder (vedi env_logic.h): E_INVALIDARG (log reale:
+  // options sempre rifiutate, nullptr ok) degrada subito
+  // complete -> minime -> nullptr, niente 5 retry identici/8 s.
+  // Processo precedente vero (INVALID_STATE ecc.) riprova lo stesso
+  // modo con estensioni fino a ~45 s.
+  const double failSecs = (PerfNowUs() - g_envFirstFailUs) / 1000000.0;
+  fbenv::EnvDecision next = fbenv::NextEnvAttempt(
+      failedMode, (int32_t)hr, g_settings.extensions, failSecs, g_envAttempt);
+  LogLine(std::string("Environment: prossimo tentativo modo=") +
+          fbenv::EnvModeName(next.mode) + " tra " +
+          std::to_string(next.delayMs) + " ms");
+  if (next.giveUp) {
+    ShowRuntimeMissing();
+    if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+    return;
+  }
+  if (next.mode < 2 && g_settings.extensions &&
+      fbenv::IsLingeringProcessError((int32_t)hr))
     SetExtMsg("Motore in avvio con estensioni: attendo che il "
               "processo WebView2 precedente si chiuda (tentativo " +
               std::to_string(g_envAttempt) + ")...");
-    ScheduleEnvRetry(true, g_envAttempt <= 2 ? 500 : 2000,
-                     "processo precedente con options diverse, "
-                     "riprovo CON options (estensioni)");
-    return;
-  }
-  if (g_envAttempt <= 4 && !g_envFallbackUsed) {
-    const int delays[] = {500, 1000, 2000, 4000};
-    ScheduleEnvRetry(true, delays[g_envAttempt - 1],
-                     "profilo/processo precedente, riprovo con options");
-    return;
-  }
-  if (!g_envFallbackUsed) {
-    g_envFallbackUsed = true;
-    LogLine("Environment: fallback options=nullptr per sbloccare "
-            "ricerca/pagine; estensioni possono mancare in sessione");
-    ScheduleEnvRetry(false, 500, "ultima spiaggia senza options");
-    return;
-  }
-  if (g_envAttempt <= 30) {
-    ScheduleEnvRetry(false, 2000, "ultima spiaggia, riprovo");
-    return;
-  }
-  ShowRuntimeMissing();
-  if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+  if (next.mode == 2) g_envFallbackUsed = true;
+  ScheduleEnvRetry(next.mode, next.delayMs,
+                   fbenv::IsInvalidArg((int32_t)hr)
+                       ? "E_INVALIDARG: degrado options"
+                       : "retry environment stesso profilo");
 }
-void StartEnvironment(bool useOptions) {
+void StartEnvironment(int mode) {
   ++g_envAttempt;
   const std::wstring userData = g_profileDir;  // sempre lo stesso profilo
   EnsureDir(userData);
+  if (mode < 0) mode = 0;
+  if (mode > 2) mode = 2;
+  g_envCurrentMode = mode;
   LogLine("CreateCoreWebView2EnvironmentWithOptions tentativo " +
-          std::to_string(g_envAttempt) +
-          (useOptions ? " (options con argomenti RAM)"
-                      : " (options=nullptr)") +
-          ", userData=" + WideToUtf8(userData));
-  const bool attemptUseOptions = useOptions;
-  const bool attemptExtensions = useOptions && g_settings.extensions;
+          std::to_string(g_envAttempt) + " (" + fbenv::EnvModeName(mode) +
+          "), userData=" + WideToUtf8(userData));
+  const bool attemptUseOptions = mode < 2;
+  const bool attemptExtensions = attemptUseOptions && g_settings.extensions;
+  const int attemptMode = mode;
   auto* envHandler = MakeHandler<EnvCompletedHandler>(
-      [attemptUseOptions, attemptExtensions](
+      [attemptUseOptions, attemptExtensions, attemptMode](
           HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
         if (FAILED(hr) || !env) {
-          HandleEnvFailure(hr, "callback");
+          HandleEnvFailure(hr, "callback", attemptMode);
           return S_OK;
         }
         LogLine("Environment WebView2 creato");
@@ -6741,6 +6910,7 @@ void StartEnvironment(bool useOptions) {
         // prima del completamento asincrono e ribaltati dai retry).
         g_envExtensionsEnabled = attemptExtensions;
         g_envFallbackUsed = !attemptUseOptions;
+        g_envCurrentMode = attemptMode;
         g_envLastHr = S_OK;
         g_envReady = true;
         LogLine(std::string("Environment pronto: estensioni nel motore ") +
@@ -6760,34 +6930,40 @@ void StartEnvironment(bool useOptions) {
         NativeEnvironmentReady();
         return S_OK;
       });
-  // EnvOptions corretti (getter mai nullptr, stringa vuota allocata:
-  // era quello il bug E_INVALIDARG della 2.0.2). Se comunque la
-  // creazione con options fallisce, HandleEnvFailure riprova con
-  // options=nullptr prima di bootstrap/errori: avvio sempre sicuro.
+  // EnvOptions SDK-corretti (3.5.9): unset=nullptr, target valida.
+  // Modo 0: argomenti RAM completi. Modo 1: minime, niente
+  // AdditionalBrowserArguments (isola COM/estensioni dagli args).
   EnvOptions* options = nullptr;
-  g_envExtensionsPlanned = useOptions && g_settings.extensions;
+  g_envExtensionsPlanned = attemptExtensions;
   LogLine(std::string("Environment: tentativo ") +
-          std::to_string(g_envAttempt) + " useOptions=" +
-          (useOptions ? "si" : "no") + " impostazioneEstensioni=" +
+          std::to_string(g_envAttempt) + " modo=" + fbenv::EnvModeName(mode) +
+          " impostazioneEstensioni=" +
           (g_settings.extensions ? "attiva" : "spenta") +
           " AreBrowserExtensionsEnabled=" +
           (attemptExtensions ? "TRUE" : "FALSE"));
-  if (useOptions) {
+  if (attemptUseOptions) {
     options = MakeHandler<EnvOptions>();
-    options->put_AdditionalBrowserArguments(BuildBrowserArguments().c_str());
+    if (mode == 0) {
+      std::wstring args = BuildBrowserArguments();
+      options->put_AdditionalBrowserArguments(args.c_str());
+      LogLineW(L"AdditionalBrowserArguments: " + args);
+    }
     options->put_EnableTrackingPrevention(
         g_settings.trackingPrevention ? TRUE : FALSE);
     options->put_AreBrowserExtensionsEnabled(
         g_settings.extensions ? TRUE : FALSE);
-    // Lingua motore/pagine (Accept-Language): vale dalla creazione
-    // dell'environment, quindi dal riavvio se cambiata a caldo.
     options->put_Language(Utf8ToWide(LangLocale()).c_str());
-    LogLineW(L"AdditionalBrowserArguments: " + BuildBrowserArguments());
+    LPWSTR target = nullptr;
+    if (SUCCEEDED(options->get_TargetCompatibleBrowserVersion(&target)) &&
+        target) {
+      LogLineW(std::wstring(L"TargetCompatibleBrowserVersion: ") + target);
+      CoTaskMemFree(target);
+    }
   }
   HRESULT hr = g_createEnv(nullptr, userData.c_str(), options, envHandler);
   if (options) ReleaseHandler(options);
   ReleaseHandler(envHandler);
-  if (FAILED(hr)) HandleEnvFailure(hr, "sincrono");
+  if (FAILED(hr)) HandleEnvFailure(hr, "sincrono", attemptMode);
 }
 void EnsureEnvironment(const char* reason) {
   if (g_envReady || g_envRequested) return;
@@ -6796,7 +6972,7 @@ void EnsureEnvironment(const char* reason) {
   PerfMark("environment WebView2 richiesto");
   LogLine(std::string("Environment richiesto: ") + reason +
           (g_envPrewarmed ? " (prewarm)" : ""));
-  StartEnvironment(true);
+  StartEnvironment(0);
 }
 // Prewarm intelligente (3.5.6): crea SOLO l'environment (processo
 // browser WebView2), nessun controller/renderer e nessuna pagina.
@@ -6998,8 +7174,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.8.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.8.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.9.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.9.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

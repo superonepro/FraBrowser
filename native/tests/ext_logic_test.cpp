@@ -1,4 +1,4 @@
-// Test logica pura estensioni/input (3.4.5): niente Windows, niente rete.
+// Test logica pura estensioni/input (3.5.9): niente Windows, niente rete.
 // Compila con: c++ -std=c++17 ext_logic_test.cpp -o ext_logic_test
 #include <cassert>
 #include <cmath>
@@ -124,6 +124,25 @@ int main() {
       assert(top >= 0 && top + strip <= h);
       assert(std::abs((top + strip / 2) - h / 2) <= 1);
     }
+  }
+  // Link reale Free Game Claimer dal menu.
+  assert(fbext::ExtractExtensionId(
+      "https://chromewebstore.google.com/detail/free-game-claimer-epic-st/"
+      "mndghaafpgiinfecbbbcppppiblmjepk") ==
+      "mndghaafpgiinfecbbbcppppiblmjepk");
+  // Huffman incompleto invalido: rifiutato, niente symbols OOB.
+  {
+    uint8_t lengths[4] = {2,0,0,0};
+    fbzip::Huffman h;
+    assert(!h.Build(lengths, 4));
+    uint8_t oneBit[2] = {1,0};
+    assert(h.Build(oneBit, 2));
+  }
+  // Varint protobuf overflow rifiutato.
+  {
+    unsigned char bad[10] = {0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x7f};
+    size_t pos=0; uint64_t v=0;
+    assert(!fbext::ProtoVarint(bad, sizeof(bad), pos, v));
   }
   std::cout << "ext_logic_test OK\n";
   return 0;

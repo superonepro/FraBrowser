@@ -19,19 +19,15 @@ inline uint32_t Rd32(const unsigned char* p) {
          ((uint32_t)p[3] << 24);
 }
 inline uint32_t Crc32(const unsigned char* data, size_t size) {
-  static uint32_t table[256];
-  static bool ready = false;
-  if (!ready) {
-    for (uint32_t i = 0; i < 256; ++i) {
-      uint32_t c = i;
+  struct Table { uint32_t v[256]; constexpr Table() : v{} {
+    for (uint32_t i = 0; i < 256; ++i) { uint32_t c = i;
       for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-      table[i] = c;
-    }
-    ready = true;
-  }
+      v[i] = c; } } };
+  static constexpr Table table;
   uint32_t crc = 0xFFFFFFFFu;
+  if (!data) return crc ^ 0xFFFFFFFFu;
   for (size_t i = 0; i < size; ++i)
-    crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    crc = table.v[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
   return crc ^ 0xFFFFFFFFu;
 }
 
@@ -79,6 +75,12 @@ struct Huffman {
       left -= counts[len];
       if (left < 0) return false;
     }
+    // Codice incompleto: ammesso solo il singolo codice da 1 bit
+    // (distanza DEFLATE). Altri incompleti potevano leggere symbols[]
+    // fuori range in Decode con sequenze invalide.
+    size_t nonzero = 0;
+    for (size_t i = 0; i < n; ++i) if (lengths[i]) ++nonzero;
+    if (left > 0 && !(nonzero == 1 && counts[1] == 1)) return false;
     uint16_t offsets[16] = {};
     for (int len = 1; len < 15; ++len)
       offsets[len + 1] = (uint16_t)(offsets[len] + counts[len]);
@@ -98,7 +100,10 @@ struct Huffman {
       code |= (int)br.Bits(1);
       if (!br.ok) return -1;
       int count = counts[len];
-      if (code - first < count) return symbols[index + (code - first)];
+      if (code - first < count) {
+        size_t at = (size_t)index + (size_t)(code - first);
+        return at < symbols.size() ? symbols[at] : -1;
+      }
       index += count;
       first = (first + count) << 1;
       code <<= 1;
@@ -500,7 +505,8 @@ inline void Sha256(const unsigned char* data, size_t size,
   uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
                    0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
   auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
-  std::vector<unsigned char> msg(data, data + size);
+  std::vector<unsigned char> msg;
+  if (data && size) msg.assign(data, data + size);
   uint64_t bitLen = (uint64_t)size * 8;
   msg.push_back(0x80);
   while (msg.size() % 64 != 56) msg.push_back(0);
@@ -553,7 +559,7 @@ inline std::string IdFromPublicKey(const unsigned char* der, size_t size) {
 inline bool DecodeBase64(const std::string& in,
                          std::vector<unsigned char>& out) {
   out.clear();
-  int val = 0, bits = -8;
+  uint32_t val = 0; int bits = -8;
   for (char ch : in) {
     int v;
     if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
@@ -588,6 +594,7 @@ inline bool ProtoVarint(const unsigned char* p, size_t size, size_t& pos,
   for (int i = 0; i < 10; ++i) {
     if (pos >= size) return false;
     unsigned char b = p[pos++];
+    if (i == 9 && (b & 0x7E)) return false;
     value |= (uint64_t)(b & 0x7F) << (i * 7);
     if (!(b & 0x80)) return true;
   }

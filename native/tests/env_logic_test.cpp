@@ -1,27 +1,27 @@
-// Test logica pura retry environment (3.5.8).
-// Compila con: c++ -std=c++17 env_logic_test.cpp -o env_logic_test
+// Test logica pura environment (3.5.9).
 #include <cassert>
+#include <cstring>
 #include <iostream>
 #include "../env_logic.h"
-
 int main() {
-  const int32_t kInvalidState = (int32_t)0x8007139Fu;
-  const int32_t kInvalidArg = (int32_t)0x80070057u;
-  assert(fbenv::IsLingeringProcessError(kInvalidState));
-  assert(fbenv::IsLingeringProcessError((int32_t)0x80070050u));
-  assert(!fbenv::IsLingeringProcessError(kInvalidArg));
-  assert(!fbenv::IsLingeringProcessError(0));
-  // Estensioni attive + processo precedente: retry con options.
-  assert(fbenv::ShouldRetryWithOptions(true, kInvalidState, 3.0, false));
-  assert(fbenv::ShouldRetryWithOptions(true, kInvalidState, 44.9, false));
-  // Budget esaurito: fallback consentito.
-  assert(!fbenv::ShouldRetryWithOptions(true, kInvalidState, 45.0, false));
-  // Estensioni spente dall'utente: niente attesa lunga.
-  assert(!fbenv::ShouldRetryWithOptions(false, kInvalidState, 3.0, false));
-  // Options davvero rifiutate: fallback rapido, pagine sbloccate.
-  assert(!fbenv::ShouldRetryWithOptions(true, kInvalidArg, 3.0, false));
-  // Gia' in fallback: non tornare indietro.
-  assert(!fbenv::ShouldRetryWithOptions(true, kInvalidState, 3.0, true));
-  std::cout << "env_logic_test OK\n";
-  return 0;
+  const int32_t invalidState=(int32_t)0x8007139Fu;
+  const int32_t invalidArg=(int32_t)0x80070057u;
+  assert(fbenv::IsLingeringProcessError(invalidState));
+  assert(!fbenv::IsLingeringProcessError(invalidArg));
+  assert(fbenv::IsInvalidArg(invalidArg));
+  // Log reale: E_INVALIDARG immediato -> minime, poi nullptr, no retry uguali.
+  auto d=fbenv::NextEnvAttempt(0,invalidArg,true,0.01,1);
+  assert(d.mode==1 && d.delayMs<=100 && !d.giveUp);
+  d=fbenv::NextEnvAttempt(1,invalidArg,true,0.02,2);
+  assert(d.mode==2 && d.delayMs<=100);
+  // Processo precedente vero: stesso modo con estensioni fino a 45 s.
+  d=fbenv::NextEnvAttempt(0,invalidState,true,3,2); assert(d.mode==0);
+  d=fbenv::NextEnvAttempt(1,invalidState,true,44,9); assert(d.mode==1);
+  d=fbenv::NextEnvAttempt(0,invalidState,true,45,9); assert(d.mode==2);
+  // Altri errori: retry breve stesso modo, poi degrada.
+  d=fbenv::NextEnvAttempt(0,(int32_t)0x80004005u,true,1,1); assert(d.mode==0);
+  d=fbenv::NextEnvAttempt(0,(int32_t)0x80004005u,true,9,5); assert(d.mode==1);
+  d=fbenv::NextEnvAttempt(2,(int32_t)0x80004005u,true,9,31); assert(d.giveUp);
+  assert(std::strstr(fbenv::EnvModeName(1),"minime"));
+  std::cout<<"env_logic_test OK\n";
 }

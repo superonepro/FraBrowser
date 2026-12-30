@@ -9068,7 +9068,10 @@ void OpenExtensionAction(size_t index) {
   SetPanel(PanelKind::Extensions);
 }
 void InstallFromStoreInput(const std::string& input) {
+  LogLine("Estensioni: input link/id lunghezza=" +
+          std::to_string(input.size()));
   std::string id = fbext::ExtractExtensionId(input);
+  LogLine("Estensioni: id estratto=" + (id.empty() ? std::string("(vuoto)") : id));
   if (id.empty()) {
     SetExtMsg(
         "Link o ID non valido: incolla l'URL di una pagina del Chrome "
@@ -10493,7 +10496,15 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
       }
       if (hit) {
         Hit copy = *hit;
-        HandleHit(copy, true);
+        LogLine("UI click overlay id=" + copy.id + " data=" +
+                std::to_string((long long)copy.data));
+        try { HandleHit(copy, true); }
+        catch (const std::exception& e) {
+          LogLine(std::string("UI: eccezione click overlay ") + copy.id +
+                  ": " + e.what());
+        } catch (...) {
+          LogLine("UI: eccezione sconosciuta click overlay " + copy.id);
+        }
       } else {
         // Click fuori da menu/pannelli/modali li chiude.
         RECT content = ContentRectClient();
@@ -11295,7 +11306,14 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       }
       if (hit) {
         Hit copy = *hit;
-        HandleHit(copy, false);
+        LogLine("UI click chrome id=" + copy.id);
+        try { HandleHit(copy, false); }
+        catch (const std::exception& e) {
+          LogLine(std::string("UI: eccezione click chrome ") + copy.id +
+                  ": " + e.what());
+        } catch (...) {
+          LogLine("UI: eccezione sconosciuta click chrome " + copy.id);
+        }
       } else if (g_tabMenuOpen) {
         SetTabMenu(false);
       } else if (g_menuOpen) {

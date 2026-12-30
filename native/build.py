@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.8 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.9 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.8 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.9 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,7 +78,21 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
-Novita 3.5.8: estensioni installabili davvero (motore con estensioni).
+Novita 3.5.9: EnvOptions corrette, estensioni davvero attive.
+- Log reale: options sempre E_INVALIDARG immediato, nullptr ok.
+  Causa: TargetCompatibleBrowserVersion vuota allocata dal getter;
+  SDK ufficiale inizializza sempre una versione valida e per le
+  proprieta non impostate restituisce nullptr, mai stringa vuota.
+- EnvOptions complete Options..Options8 come SDK, target = runtime
+  rilevato, unset=nullptr, schemi custom conservati.
+- Ladder immediata: options complete (RAM) -> options minime
+  (estensioni, niente argomenti) -> nullptr. Niente 5 retry
+  identici/8 s. Processo precedente vero: retry stesso modo.
+- Crash installazione/click: job finiti una sola volta, eccezioni
+  thread/UI loggate, HRESULT sincroni AddBrowserExtension gestiti,
+  handler controller fresco nel fallback, Huffman/CRC/varint sicuri,
+  log id click/input prima dell'azione.
+Novita 3.5.8: diagnosi processo precedente (superata dalla 3.5.9).
 - Causa trovata: se un processo WebView2 precedente sullo stesso
   profilo era nato senza estensioni (fallback o vecchia versione),
   la creazione environment con AreBrowserExtensionsEnabled=TRUE
