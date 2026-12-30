@@ -100,7 +100,7 @@ std::vector<std::string> g_pendingProfileDeletes;
 bool g_profileLocked = false;  // account locale attivo non sbloccato
 enum class ModalKind {
   Shortcut, CreateProfile, EditProfile, UnlockProfile,
-  CreateAccount, ChangePassword, RecoveryCode
+  CreateAccount, ChangePassword, RecoveryCode, BugReport
 };
 ModalKind g_modalKind = ModalKind::Shortcut;
 std::string g_modalProfileId;
@@ -135,6 +135,13 @@ HWND g_modalExtraEdit = nullptr;    // avatar / conferma password
 HWND g_modalPasswordEdit = nullptr; // password account (mascherata)
 HWND g_modalConfirmEdit = nullptr;  // conferma / nuova password
 HWND g_modalNewPasswordEdit = nullptr;  // conferma nuova password
+HWND g_reportTitleEdit = nullptr;       // report bug: titolo (3.5.5)
+HWND g_reportDescEdit = nullptr;        // report bug: descrizione multilinea
+HWND g_comboReportType = nullptr;       // report bug: tipo
+bool g_reportIncludeLog = false;        // log SOLO opt-in, reset a ogni apertura
+int g_reportTypeIndex = 0;              // 0 bug, 1 idea, 2 altro
+std::string g_reportStatus;
+bool g_reportStatusError = false;
 HWND g_comboTheme = nullptr;
 HWND g_comboZoom = nullptr;
 HWND g_comboEngine = nullptr;
@@ -954,6 +961,13 @@ RECT ModalFieldRect(int index);
 RECT ModalPrimaryRect();
 RECT ModalCancelRect();
 RECT ModalExtraRect();
+struct ReportLayout {
+  RECT subtitle{}, typeLabel{}, typeField{}, titleLabel{}, titleField{};
+  RECT descLabel{}, descField{}, privacy{}, logRow{}, status{};
+  RECT copyButton{}, saveButton{};
+  bool compact = false;
+};
+ReportLayout GetReportLayout();
 bool RectsIntersect(const RECT& a, const RECT& b) {
   return a.left < b.right && b.left < a.right && a.top < b.bottom &&
          b.top < a.bottom;
@@ -2791,6 +2805,19 @@ void IconPencil(HDC dc, RECT r, COLORREF c) {
   LineC(dc, cx + S(4), cy - S(4), cx + S(7), cy - S(1), c, 2);
   LineC(dc, cx - S(6), cy + S(6), cx - S(7), cy + S(3), c, 2);
 }
+void IconBug(HDC dc, RECT r, COLORREF c) {
+  int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+  // Corpo + testa + zampe/antenna: icona vettoriale, niente emoji.
+  CircleC(dc, RECT{cx - S(6), cy - S(4), cx + S(6), cy + S(8)}, c);
+  CircleC(dc, RECT{cx - S(4), cy - S(9), cx + S(4), cy - S(3)}, c);
+  LineC(dc, cx - S(6), cy - S(2), cx - S(10), cy - S(5), c, 2);
+  LineC(dc, cx + S(6), cy - S(2), cx + S(10), cy - S(5), c, 2);
+  LineC(dc, cx - S(6), cy + S(3), cx - S(10), cy + S(3), c, 2);
+  LineC(dc, cx + S(6), cy + S(3), cx + S(10), cy + S(3), c, 2);
+  LineC(dc, cx - S(5), cy + S(7), cx - S(9), cy + S(10), c, 2);
+  LineC(dc, cx + S(5), cy + S(7), cx + S(9), cy + S(10), c, 2);
+  LineC(dc, cx, cy - S(3), cx, cy + S(8), g_pal.panel, 1);
+}
 void DrawSwitch(HDC dc, RECT r, bool on, bool enabled = true) {
   COLORREF track = on ? AccentColor() : g_pal.hover;
   if (!enabled) track = g_pal.hover;
@@ -2947,6 +2974,34 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
           return true;
         }
       }
+    }
+    if (g_modalKind == ModalKind::BugReport) {
+      ReportLayout rl = GetReportLayout();
+      if (RectContains(rl.copyButton, p)) {
+        out = {rl.copyButton, "report-copy", 0, nullptr};
+        return true;
+      }
+      if (RectContains(rl.saveButton, p)) {
+        out = {rl.saveButton, "report-save", 0, nullptr};
+        return true;
+      }
+      if (RectContains(rl.logRow, p)) {
+        out = {rl.logRow, "report-log", 0, nullptr};
+        return true;
+      }
+      if (RectContains(rl.typeField, p)) {
+        out = {rl.typeField, "report-type", 0, nullptr};
+        return true;
+      }
+      if (RectContains(rl.titleField, p)) {
+        out = {rl.titleField, "report-field", 0, nullptr};
+        return true;
+      }
+      if (RectContains(rl.descField, p)) {
+        out = {rl.descField, "report-field", 1, nullptr};
+        return true;
+      }
+      return false;
     }
     for (int i = 0; i < 4; ++i) {
       RECT field = ModalFieldRect(i);
@@ -3741,8 +3796,10 @@ RECT CustomizeRect() {
 }
 RECT ModalRect() {
   RECT content = ContentRectClient();
-  int wantedW = g_modalKind == ModalKind::Shortcut ? 380 : 440;
-  int wantedH = g_modalKind == ModalKind::Shortcut ? 300
+  int wantedW = g_modalKind == ModalKind::Shortcut ? 380
+                : g_modalKind == ModalKind::BugReport ? 560 : 440;
+  int wantedH = g_modalKind == ModalKind::BugReport ? 660
+                : g_modalKind == ModalKind::Shortcut ? 300
                 : g_modalKind == ModalKind::CreateProfile ||
                           g_modalKind == ModalKind::EditProfile
                       ? 430
@@ -3763,13 +3820,100 @@ RECT ModalFieldRect(int index) {
 }
 RECT ModalPrimaryRect() {
   RECT mr = ModalRect();
+  if (g_modalKind == ModalKind::BugReport) {
+    int w = std::min(S(168), (int)(mr.right - mr.left - S(48)) / 2);
+    bool mini = mr.bottom - mr.top < S(460);
+    return RECT{mr.right - S(24) - w,
+                mr.bottom - (mini ? S(52) : S(64)), mr.right - S(24),
+                mr.bottom - (mini ? S(16) : S(24))};
+  }
   return RECT{mr.right - S(176), mr.bottom - S(64), mr.right - S(24),
               mr.bottom - S(24)};
 }
 RECT ModalCancelRect() {
   RECT mr = ModalRect();
+  if (g_modalKind == ModalKind::BugReport) {
+    RECT primary = ModalPrimaryRect();
+    int w = std::min(S(120), (int)(mr.right - mr.left - S(48)) / 2);
+    return RECT{primary.left - S(10) - w, primary.top,
+                primary.left - S(10), primary.bottom};
+  }
   return RECT{mr.right - S(316), mr.bottom - S(64), mr.right - S(186),
               mr.bottom - S(24)};
+}
+// Report bug (3.5.5): geometria unica per paint/controlli/hit, con
+// descrizione elastica: finestra bassa = descrizione più corta, mai
+// testi o pulsanti sovrapposti.
+ReportLayout GetReportLayout() {
+  RECT mr = ModalRect();
+  ReportLayout l;
+  int h = mr.bottom - mr.top;
+  l.compact = h < S(600);
+  bool mini = h < S(460);
+  int left = mr.left + S(24), right = mr.right - S(24);
+  RECT footer = ModalPrimaryRect();
+  int secondaryTop = footer.top - (mini ? S(42) : S(52));
+  int half = (right - left - S(10)) / 2;
+  int secondaryH = mini ? S(32) : S(36);
+  l.copyButton = RECT{left, secondaryTop, left + half,
+                      secondaryTop + secondaryH};
+  l.saveButton = RECT{left + half + S(10), secondaryTop, right,
+                      secondaryTop + secondaryH};
+  l.status = RECT{left, secondaryTop - (mini ? S(22) : S(28)), right,
+                  secondaryTop - S(6)};
+  l.logRow = RECT{left, l.status.top - (mini ? S(32) : S(40)), right,
+                  l.status.top - S(6)};
+  // Finestra bassissima: privacy compressa/nascosta, campi e pulsanti
+  // restano tutti visibili senza sovrapporsi.
+  int privacyH = h < S(400) ? 0 : mini ? S(32) : S(44);
+  l.privacy = RECT{left, l.logRow.top - S(6) - privacyH, right,
+                   l.logRow.top - S(6)};
+  int descBottom = l.privacy.top - S(10);
+  if (mini && h < S(380)) {
+    // Altezza estrema: etichette nascoste (restano placeholder/combo),
+    // tutti i campi e pulsanti visibili senza sovrapposizioni.
+    l.subtitle = RECT{left, mr.top + S(42), right, mr.top + S(42)};
+    l.typeLabel = RECT{left, mr.top + S(44), right, mr.top + S(44)};
+    l.typeField = RECT{left, mr.top + S(46), right, mr.top + S(76)};
+    l.titleLabel = RECT{left, mr.top + S(80), right, mr.top + S(80)};
+    l.titleField = RECT{left, mr.top + S(82), right, mr.top + S(112)};
+    l.descLabel = RECT{left, mr.top + S(116), right, mr.top + S(116)};
+    l.descField = RECT{left, mr.top + S(118), right, descBottom};
+  } else if (mini) {
+    l.subtitle = RECT{left, mr.top + S(42), right, mr.top + S(42)};
+    l.typeLabel = RECT{left, mr.top + S(44), right, mr.top + S(60)};
+    l.typeField = RECT{left, mr.top + S(62), right, mr.top + S(92)};
+    l.titleLabel = RECT{left, mr.top + S(96), right, mr.top + S(112)};
+    l.titleField = RECT{left, mr.top + S(114), right, mr.top + S(144)};
+    l.descLabel = RECT{left, mr.top + S(148), right, mr.top + S(164)};
+    l.descField = RECT{left, mr.top + S(166), right,
+                       std::max((int)mr.top + S(186), descBottom)};
+  } else if (l.compact) {
+    l.subtitle = RECT{left, mr.top + S(46), right, mr.top + S(46)};
+    l.typeLabel = RECT{left, mr.top + S(48), right, mr.top + S(66)};
+    l.typeField = RECT{left, mr.top + S(68), right, mr.top + S(102)};
+    l.titleLabel = RECT{left, mr.top + S(108), right, mr.top + S(126)};
+    l.titleField = RECT{left, mr.top + S(128), right, mr.top + S(164)};
+    l.descLabel = RECT{left, mr.top + S(170), right, mr.top + S(188)};
+    l.descField = RECT{left, mr.top + S(190), right,
+                       std::max((int)mr.top + S(214), descBottom)};
+  } else {
+    l.subtitle = RECT{left, mr.top + S(54), right, mr.top + S(80)};
+    l.typeLabel = RECT{left, mr.top + S(88), right, mr.top + S(108)};
+    l.typeField = RECT{left, mr.top + S(112), right, mr.top + S(150)};
+    l.titleLabel = RECT{left, mr.top + S(162), right, mr.top + S(182)};
+    l.titleField = RECT{left, mr.top + S(186), right, mr.top + S(228)};
+    l.descLabel = RECT{left, mr.top + S(240), right, mr.top + S(260)};
+    l.descField = RECT{left, mr.top + S(264), right,
+                       std::max((int)mr.top + S(320), descBottom)};
+  }
+  return l;
+}
+RECT ReportButtonRect() {
+  RECT content = ContentRectClient();
+  int w = S(150), h = S(36);
+  return RECT{content.left + S(20), content.bottom - S(20) - h,
+              content.left + S(20) + w, content.bottom - S(20)};
 }
 RECT ModalExtraRect() {
   RECT mr = ModalRect();
@@ -4038,6 +4182,8 @@ int EditLineHeightPx() {
   return cachedHeight;
 }
 RECT CenteredEditRect(RECT r) {
+  // (La descrizione report multilinea non passa da qui: vedi
+  // PositionControl/ApplyEditFormattingRect.)
   // 3.4.4: EM_SETRECTNP non centra verticalmente un EDIT single-line
   // su Windows reale (3.4.4: testo talmente in alto da non vedersi
   // in omnibox e ricerca Nuova scheda). Centratura vera: EDIT alto
@@ -4051,6 +4197,20 @@ RECT CenteredEditRect(RECT r) {
 }
 void ApplyEditFormattingRect(HWND h, RECT r) {
   if (!h || !IsEditControl(h)) return;
+  if (h == g_reportDescEdit) {
+    RECT actual{};
+    GetWindowRect(h, &actual);
+    if (HWND parent = GetParent(h))
+      MapWindowPoints(nullptr, parent, (POINT*)&actual, 2);
+    if (!EqualRect(&actual, &r)) {
+      SetWindowPos(h, HWND_TOP, r.left, r.top,
+                   std::max(1L, r.right - r.left),
+                   std::max(1L, r.bottom - r.top),
+                   SWP_SHOWWINDOW | SWP_NOACTIVATE);
+      InvalidateRect(h, nullptr, TRUE);
+    }
+    return;
+  }
   // 3.4.5: niente EM_SETRECTNP. Su Windows reale quel rettangolo ha
   // prodotto testo invisibile in alto (3.4.3) e poi microscopico in
   // alto a sinistra (3.4.4). L'EDIT resta semplice: finestra a
@@ -4106,7 +4266,8 @@ void PositionControl(HWND h, RECT r, bool visible) {
   last.set = true;
   if (visible) {
     // EDIT: striscia una riga centrata nella pillola (3.4.4).
-    RECT actual = IsEditControl(h) ? CenteredEditRect(r) : r;
+    RECT actual = h == g_reportDescEdit ? r
+                  : IsEditControl(h) ? CenteredEditRect(r) : r;
     // Batch DeferWindowPos (3.4.0) e niente SWP_NOCOPYBITS: durante
     // lo scroll Impostazioni i combo/edit si spostano insieme e
     // Windows puo' riusare i pixel gia' disegnati invece di
@@ -4172,6 +4333,7 @@ void LayoutControls() {
     mixStr(g_settings.searchEngine); mixStr(g_settings.secureDns);
     mix(g_settings.aggressive ? 1 : 0); mixStr(g_activeProfileId);
     mix(g_profileLocked ? 1 : 0); mix((uint64_t)g_modalKind);
+    mix(g_reportIncludeLog ? 1 : 0); mix((uint64_t)g_reportTypeIndex);
     mix(g_modalUseRecovery ? 1 : 0);
     mixStr(g_settings.customBg); mixStr(g_settings.customSurface);
     mixStr(g_settings.customText); mixStr(g_settings.customAccent);
@@ -4312,6 +4474,25 @@ void LayoutControls() {
                               !g_modalUseRecovery));
   modalEdit(g_modalConfirmEdit, 2, createAccount || changePassword);
   modalEdit(g_modalNewPasswordEdit, 3, changePassword);
+  // Report bug: combo tipo + titolo + descrizione multilinea.
+  bool report = g_modalKind == ModalKind::BugReport;
+  if (g_modalOpen && report) {
+    ReportLayout rl = GetReportLayout();
+    PositionControl(g_comboReportType, rl.typeField, true);
+    PositionControl(g_reportTitleEdit,
+                    RECT{rl.titleField.left + S(12), rl.titleField.top,
+                         rl.titleField.right - S(12), rl.titleField.bottom},
+                    true);
+    PositionControl(g_reportDescEdit,
+                    RECT{rl.descField.left + S(10), rl.descField.top + S(8),
+                         rl.descField.right - S(10),
+                         rl.descField.bottom - S(8)},
+                    true);
+  } else {
+    PositionControl(g_comboReportType, RECT{}, false);
+    PositionControl(g_reportTitleEdit, RECT{}, false);
+    PositionControl(g_reportDescEdit, RECT{}, false);
+  }
   if (g_deferPos) {
     EndDeferWindowPos(g_deferPos);
     g_deferPos = nullptr;
@@ -5012,6 +5193,20 @@ void PaintNewTab(HDC dc, RECT content) {
         RECT{cust.left + S(36), cust.top, cust.right - S(10), cust.bottom},
         g_pal.text, 13);
   AddHit(g_overlayHits, cust, "nt-customize");
+  // Report bug (3.5.5): pulsante visibile in homepage, in basso a
+  // sinistra (Personalizza resta a destra).
+  RECT report = ReportButtonRect();
+  bool reportHover = HitHovered("nt-report");
+  RoundRectC(dc, report, S(18), reportHover ? g_pal.hover : g_pal.panel,
+             g_pal.border, 1);
+  IconBug(dc, RECT{report.left + S(10), report.top + S(7),
+                   report.left + S(32), report.bottom - S(7)}, AccentColor());
+  TextC(dc, L"Segnala bug",
+        RECT{report.left + S(36), report.top, report.right - S(8),
+             report.bottom},
+        g_pal.text, 13);
+  AddHit(g_overlayHits, report, "nt-report", 0,
+         L"Segnala un bug o un'idea (email privata)");
 }
 
 void PaintProfileAvatar(HDC dc, RECT r, const UserProfile& profile,
@@ -6407,6 +6602,9 @@ void PaintModal(HDC dc, RECT content) {
   } else if (g_modalKind == ModalKind::RecoveryCode) {
     title = L"Codice di recupero";
     primary = L"Ho salvato il codice";
+  } else if (g_modalKind == ModalKind::BugReport) {
+    title = L"Segnala bug o idea";
+    primary = L"Invia via email";
   }
   TextC(dc, title,
         RECT{mr.left + S(24), mr.top + S(20), mr.right - S(24),
@@ -6547,8 +6745,54 @@ void PaintModal(HDC dc, RECT content) {
     PaintButton(dc, RECT{mr.left + S(24), mr.top + S(216),
                          mr.right - S(24), mr.top + S(256)},
                 L"Copia codice", "modal-copy-recovery");
+  } else if (g_modalKind == ModalKind::BugReport) {
+    ReportLayout rl = GetReportLayout();
+    if (!rl.compact)
+      TextC(dc,
+            L"Report privato via email: niente viene pubblicato su GitHub.",
+            rl.subtitle, g_pal.muted, 12, FW_NORMAL,
+            DT_LEFT | DT_TOP | DT_WORDBREAK);
+    auto label = [&](RECT r, const wchar_t* text) {
+      TextC(dc, text, r, g_pal.muted, 13);
+    };
+    label(rl.typeLabel, L"Tipo");
+    PaintInputBackground(dc, rl.typeField, g_comboReportType);
+    AddHit(g_overlayHits, rl.typeField, "report-type");
+    label(rl.titleLabel, L"Titolo");
+    PaintInputBackground(dc, rl.titleField, g_reportTitleEdit);
+    AddHit(g_overlayHits, rl.titleField, "report-field", 0);
+    label(rl.descLabel, L"Descrizione");
+    PaintInputBackground(dc, rl.descField, g_reportDescEdit);
+    AddHit(g_overlayHits, rl.descField, "report-field", 1);
+    TextC(dc,
+          L"FraBrowser non invia nulla da solo: si apre la tua email "
+          L"verso musefra@muse.ai e premi tu Invia. Inclusi: versione, "
+          L"Windows e WebView2. Log escluso salvo spunta qui sotto.",
+          rl.privacy, g_pal.muted, 11, FW_NORMAL,
+          DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+    bool logHover = HitHovered("report-log");
+    if (logHover) RoundRectC(dc, rl.logRow, S(8), g_pal.hover);
+    DrawCheckbox(dc,
+                 RECT{rl.logRow.left + S(2), rl.logRow.top + S(6),
+                      rl.logRow.left + S(24), rl.logRow.top + S(28)},
+                 g_reportIncludeLog);
+    TextC(dc, L"Includi log tecnico (può contenere percorsi e URL)",
+          RECT{rl.logRow.left + S(34), rl.logRow.top, rl.logRow.right,
+               rl.logRow.bottom},
+          g_pal.text, 12);
+    AddHit(g_overlayHits, rl.logRow, "report-log");
+    if (!g_reportStatus.empty())
+      TextC(dc, W(g_reportStatus), rl.status,
+            g_reportStatusError
+                ? (g_pal.light ? RGB(0xd9, 0x30, 0x25)
+                               : RGB(0xf2, 0x8b, 0x82))
+                : g_pal.muted,
+            12, FW_MEDIUM,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    PaintButton(dc, rl.copyButton, L"Copia report", "report-copy");
+    PaintButton(dc, rl.saveButton, L"Salva locale", "report-save");
   }
-  if (!g_modalError.empty())
+  if (!g_modalError.empty() && g_modalKind != ModalKind::BugReport)
     TextC(dc, W(g_modalError),
           RECT{mr.left + S(24), mr.bottom - S(104), mr.right - S(24),
                mr.bottom - S(68)},
@@ -6877,6 +7121,23 @@ HWND MakeEdit(HWND parent, const wchar_t* placeholder, int id,
   g_editControls.push_back(h);
   return h;
 }
+HWND MakeMultilineEdit(HWND parent, const wchar_t* placeholder, int id) {
+  HWND h = CreateWindowExW(
+      0, L"EDIT", L"",
+      WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE |
+          ES_AUTOVSCROLL | ES_WANTRETURN,
+      0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, g_instance, nullptr);
+  SendMessageW(h, WM_SETFONT, (WPARAM)Font(14), TRUE);
+  SetWindowTheme(h, EffectiveLight() ? L"Explorer" : L"DarkMode_Explorer",
+                 nullptr);
+  SetEditMargins(h);
+  SendMessageW(h, EM_SETCUEBANNER, TRUE, (LPARAM)placeholder);
+  SendMessageW(h, EM_SETLIMITTEXT, 6000, 0);
+  SetWindowSubclass(h, EditSubclassProc, 1, (DWORD_PTR)id);
+  g_allControls.push_back(h);
+  g_editControls.push_back(h);
+  return h;
+}
 void ConfigureCombo(HWND h) {
   if (!h) return;
   SendMessageW(h, WM_SETFONT, (WPARAM)Font(14), TRUE);
@@ -7016,6 +7277,8 @@ void RefreshComboItems() {
          {L"Compatta", L"Comoda", L"Spaziosa"});
   refill(g_comboShieldsMode, {L"Standard", L"Aggressivo"});
   refill(g_comboPanelMode, {L"Standard", L"Aggressivo"});
+  refill(g_comboReportType, {L"Bug", L"Idea / funzione", L"Altro"});
+  SetComboIndex(g_comboReportType, g_reportTypeIndex);
   auto cue = [](HWND h, const wchar_t* text) {
     if (!h) return;
     const std::wstring& shown = TrW(std::wstring(text));
@@ -7035,12 +7298,16 @@ void RefreshComboItems() {
   cue(g_modalPasswordEdit, L"Password");
   cue(g_modalConfirmEdit, L"Ripeti password");
   cue(g_modalNewPasswordEdit, L"Ripeti nuova password");
+  cue(g_reportTitleEdit, L"Es. La ricerca centrale non risponde");
+  cue(g_reportDescEdit,
+      L"Cosa succede? Cosa ti aspettavi? Passaggi per riprodurlo...");
   for (HWND h : g_comboControls) {
     ConfigureCombo(h);
     InvalidateRect(h, nullptr, TRUE);
   }
 }
 void SyncCombos() {
+  SetComboIndex(g_comboReportType, g_reportTypeIndex);
   SetComboIndex(g_comboLanguage, LangIndex());
   SetComboIndex(g_comboTheme, g_settings.theme == "light" ? 1
                                : g_settings.theme == "system" ? 2 : 0);
@@ -7140,6 +7407,14 @@ void NativeCreateControls() {
                                L"Punti", L"Minimo"});
   g_comboDensity = MakeCombo(g_overlay, 24,
                              {L"Compatta", L"Comoda", L"Spaziosa"});
+  g_reportTitleEdit =
+      MakeEdit(g_overlay, L"Es. La ricerca centrale non risponde", 26);
+  SendMessageW(g_reportTitleEdit, EM_SETLIMITTEXT, 120, 0);
+  g_reportDescEdit = MakeMultilineEdit(
+      g_overlay,
+      L"Cosa succede? Cosa ti aspettavi? Passaggi per riprodurlo...", 27);
+  g_comboReportType = MakeCombo(g_overlay, 28,
+                                {L"Bug", L"Idea / funzione", L"Altro"});
   RefreshComboItems();
   SyncCombos();
   // Ombra DWM con titlebar integrata.
@@ -7319,18 +7594,217 @@ std::string UrlEncode(const std::string& q) {
   }
   return enc;
 }
-void CopyTextToClipboard(const std::string& text) {
-  if (!OpenClipboard(g_hwnd)) return;
+bool CopyTextToClipboard(const std::string& text) {
+  if (!OpenClipboard(g_hwnd)) return false;
   EmptyClipboard();
   std::wstring w = W(text);
   HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (w.size() + 1) * sizeof(wchar_t));
+  bool ok = false;
   if (mem) {
     void* dst = GlobalLock(mem);
-    memcpy(dst, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
-    GlobalUnlock(mem);
-    SetClipboardData(CF_UNICODETEXT, mem);
+    if (dst) {
+      memcpy(dst, w.c_str(), (w.size() + 1) * sizeof(wchar_t));
+      GlobalUnlock(mem);
+      ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+      if (!ok) GlobalFree(mem);
+    } else {
+      GlobalFree(mem);
+    }
   }
   CloseClipboard();
+  return ok;
+}
+
+// ------------------------------------------------------------ report bug
+// 3.5.5: pulsante in Nuova scheda -> pannello tipo/titolo/descrizione.
+// Invio SOLO via client email dell'utente (mailto precompilato verso
+// musefra@muse.ai): FraBrowser non manda nulla da solo e niente va
+// su GitHub pubblico. Alternative: copia negli appunti e salvataggio
+// locale in %LOCALAPPDATA%\FraBrowser\reports. Log tecnico incluso
+// solo con spunta esplicita (reset a ogni apertura), coda redatta.
+void FocusEditEnd(HWND edit, bool selectAll = false);
+void CloseProfileModal(bool restoreFocus = true);
+std::string WindowsVersionText() {
+  struct OsVersionInfoW {
+    ULONG size;
+    ULONG major, minor, build, platform;
+    wchar_t csd[128];
+  };
+  using RtlGetVersionFn = LONG(WINAPI*)(OsVersionInfoW*);
+  static std::string cached;
+  if (!cached.empty()) return cached;
+  cached = "Windows (versione non rilevata)";
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  auto rtl = ntdll ? (RtlGetVersionFn)GetProcAddress(ntdll, "RtlGetVersion")
+                   : nullptr;
+  if (rtl) {
+    OsVersionInfoW info{};
+    info.size = sizeof(info);
+    if (rtl(&info) == 0) {
+      const char* name = info.major == 10 && info.build >= 22000
+                             ? "Windows 11"
+                         : info.major == 10 ? "Windows 10"
+                                            : "Windows";
+      cached = std::string(name) + " " + std::to_string(info.major) + "." +
+               std::to_string(info.minor) + " build " +
+               std::to_string(info.build);
+    }
+  }
+#if defined(_M_ARM64) || defined(__aarch64__)
+  cached += " ARM64";
+#else
+  cached += " x64";
+#endif
+  return cached;
+}
+const char* ReportTypeCanonical(int index) {
+  return index == 1 ? "Idea / funzione" : index == 2 ? "Altro" : "Bug";
+}
+void SetReportStatus(const std::string& text, bool error = false) {
+  g_reportStatus = text;
+  g_reportStatusError = error;
+  InvalidateOverlayRect(ModalRect());
+}
+struct BugReportData {
+  std::string type, title, subject, body;
+};
+bool BuildBugReport(BugReportData& out) {
+  int idx = g_comboReportType
+                ? (int)SendMessageW(g_comboReportType, CB_GETCURSEL, 0, 0)
+                : g_reportTypeIndex;
+  if (idx < 0 || idx > 2) idx = 0;
+  g_reportTypeIndex = idx;
+  out.type = ReportTypeCanonical(idx);
+  out.title = TrimCopy(U(ControlText(g_reportTitleEdit)));
+  std::string desc = TrimCopy(U(ControlText(g_reportDescEdit)));
+  if (out.title.empty()) {
+    SetReportStatus("Scrivi un titolo breve per il report.", true);
+    FocusEditEnd(g_reportTitleEdit);
+    return false;
+  }
+  if (desc.empty()) {
+    SetReportStatus("Scrivi la descrizione del problema o dell'idea.", true);
+    FocusEditEnd(g_reportDescEdit);
+    return false;
+  }
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  char when[64];
+  snprintf(when, sizeof(when), "%04d-%02d-%02d %02d:%02d:%02d",
+           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+  UiTab* active = ActiveTab();
+  const char* context = !active ? "nessuna scheda"
+                        : active->kind == TabKind::NewTab ? "Nuova scheda"
+                        : active->kind == TabKind::Settings
+                            ? "Impostazioni"
+                            : "pagina web (URL non incluso)";
+  out.subject = "[FraBrowser " + std::string(kAppVersion) + "] " + out.type +
+                ": " + fbreport::TruncateUtf8(out.title, 90);
+  out.body = "Report FraBrowser\n";
+  out.body += "Tipo: " + out.type + "\n";
+  out.body += "Titolo: " + out.title + "\n";
+  out.body += "Data: " + std::string(when) + "\n";
+  out.body += "FraBrowser: " + std::string(kAppVersion) + "\n";
+  out.body += "Sistema: " + WindowsVersionText() + "\n";
+  out.body += "WebView2: " +
+              (g_webview2Version.empty()
+                   ? std::string("non rilevata (motore non avviato)")
+                   : g_webview2Version) +
+              "\n";
+  out.body += "Lingua interfaccia: " + g_settings.language + "\n";
+  out.body += "Contesto: " + std::string(context) + "\n\n";
+  out.body += "Descrizione:\n" + desc + "\n";
+  if (g_reportIncludeLog) {
+    std::string log;
+    bool truncated = false;
+    if (ReadFileBytes(g_logFile, log) && !log.empty()) {
+      log = fbreport::TailText(log, 16000, &truncated);
+      log = fbreport::RedactUserPaths(log, WideToUtf8(g_baseDir));
+      out.body += "\nLog tecnico (incluso su richiesta dell'utente";
+      out.body += truncated ? ", solo ultima parte" : "";
+      out.body += "):\n" + log;
+      if (out.body.empty() || out.body.back() != '\n') out.body += "\n";
+    } else {
+      out.body += "\nLog tecnico: richiesto ma non disponibile.\n";
+    }
+  } else {
+    out.body += "\nLog tecnico: non incluso.\n";
+  }
+  return true;
+}
+void OpenBugReport() {
+  if (g_profileLocked) return;
+  SetMenu(false);
+  ClosePanels();
+  g_customizeOpen = false;
+  g_customizeAnim = 0;
+  g_modalKind = ModalKind::BugReport;
+  g_modalError.clear();
+  g_reportStatus.clear();
+  g_reportStatusError = false;
+  g_reportIncludeLog = false;  // opt-in fresco a ogni apertura
+  SetComboIndex(g_comboReportType, g_reportTypeIndex);
+  g_modalOpen = true;
+  NativeLayoutOverlay();
+  LayoutControls();
+  InvalidateOverlay();
+  KickAnim();
+  FocusEditEnd(TrimCopy(U(ControlText(g_reportTitleEdit))).empty()
+                   ? g_reportTitleEdit
+                   : g_reportDescEdit);
+}
+void CopyBugReport() {
+  BugReportData report;
+  if (!BuildBugReport(report)) return;
+  if (CopyTextToClipboard(report.body)) {
+    SetReportStatus("Report copiato negli appunti.");
+  } else {
+    SetReportStatus("Copia fallita: usa Salva locale.", true);
+  }
+}
+void SaveBugReportLocal() {
+  BugReportData report;
+  if (!BuildBugReport(report)) return;
+  std::wstring dir = g_baseDir + L"\\reports";
+  EnsureDir(dir);
+  std::wstring path = dir + L"\\report-" + TimestampSuffix() + L".txt";
+  for (int i = 2; FileExists(path) && i < 100; ++i)
+    path = dir + L"\\report-" + TimestampSuffix() + L"-" +
+           std::to_wstring(i) + L".txt";
+  std::string content = "\xef\xbb\xbf" + report.body;
+  if (WriteFileBytes(path, content.data(), content.size())) {
+    SetReportStatus("Salvato in reports\\" +
+                    WideToUtf8(path.substr(path.find_last_of(L"\\") + 1)));
+    LogLine("Report bug salvato localmente (contenuto non nel log)");
+  } else {
+    SetReportStatus("Salvataggio locale fallito.", true);
+  }
+}
+void SendBugReportEmail() {
+  BugReportData report;
+  if (!BuildBugReport(report)) return;
+  bool truncated = false;
+  std::string url = fbreport::BuildMailtoUrl(
+      "musefra@muse.ai", report.subject, report.body, 14000, &truncated);
+  HINSTANCE launched = ShellExecuteW(g_hwnd, L"open", W(url).c_str(), nullptr,
+                                     nullptr, SW_SHOWNORMAL);
+  if ((INT_PTR)launched > 32) {
+    SetReportStatus(truncated
+                        ? "Email aperta (report troncato: copia/salva per "
+                          "la versione completa). Premi Invia nel client."
+                        : "Email aperta: controlla e premi Invia nel client.");
+    CloseProfileModal(false);
+    ShowInfoToast("Report pronto in email",
+                  "Destinatario privato musefra@muse.ai. FraBrowser non "
+                  "ha inviato nulla: premi Invia nel tuo client email.");
+    LogLine(std::string("Report bug: client email aperto via mailto") +
+            (truncated ? " (troncato)" : "") +
+            (g_reportIncludeLog ? " con log opt-in" : " senza log"));
+  } else {
+    SetReportStatus(
+        "Nessun client email aperto: usa Copia report o Salva locale.",
+        true);
+  }
 }
 void ReaderMode() {
   ExecOnActive(
@@ -7417,7 +7891,7 @@ void ImportData() {
 void HandleHit(const Hit& hit, bool overlay);
 bool ScrollSettingsTo(int target);
 void OpenProfileModal(ModalKind kind, const std::string& profileId = "");
-void CloseProfileModal(bool restoreFocus = true);
+void CloseProfileModal(bool restoreFocus);
 void StartProfileTabs(bool reopenSettings = false);
 void SwitchProfile(const std::string& profileId, bool alreadyUnlocked = false,
                    bool reopenSettings = false);
@@ -7598,6 +8072,10 @@ bool ValidUsername(const std::string& username) {
   return true;
 }
 void SubmitProfileModal() {
+  if (g_modalKind == ModalKind::BugReport) {
+    SendBugReportEmail();
+    return;
+  }
   UserProfile* profile = ProfileById(g_modalProfileId);
   if (g_modalKind == ModalKind::Shortcut) {
     Hit hit{RECT{}, "modal-add", 0, nullptr};
@@ -8403,11 +8881,12 @@ void RemoveAccountFromModal() {
   RefreshProfileChrome();
   ShowInfoToast("Account locale rimosso", profile->name);
 }
-void FocusEditEnd(HWND edit, bool selectAll = false) {
+void FocusEditEnd(HWND edit, bool selectAll) {
   bool modalEdit = edit == g_modalNameEdit || edit == g_modalUrlEdit ||
                    edit == g_modalExtraEdit || edit == g_modalPasswordEdit ||
                    edit == g_modalConfirmEdit ||
-                   edit == g_modalNewPasswordEdit;
+                   edit == g_modalNewPasswordEdit ||
+                   edit == g_reportTitleEdit || edit == g_reportDescEdit;
   if (!edit || (g_profileLocked && !modalEdit)) return;
   // 3.4.4: le barre di ricerca devono ricevere focus anche se la
   // cache layout/placement credeva che nulla fosse cambiato o se
@@ -8439,7 +8918,8 @@ void RetryFocusEdit(HWND edit, bool selectAll) {
   bool modalEdit = edit == g_modalNameEdit || edit == g_modalUrlEdit ||
                    edit == g_modalExtraEdit || edit == g_modalPasswordEdit ||
                    edit == g_modalConfirmEdit ||
-                   edit == g_modalNewPasswordEdit;
+                   edit == g_modalNewPasswordEdit ||
+                   edit == g_reportTitleEdit || edit == g_reportDescEdit;
   if (!edit || edit != g_focusIntentEdit ||
       (g_profileLocked && !modalEdit))
     return;
@@ -9185,6 +9665,24 @@ void HandleHit(const Hit& hit, bool overlay) {
     LayoutControls();
     SetFocus(g_modalNameEdit);
     KickAnim();
+  } else if (id == "nt-report") {
+    OpenBugReport();
+  } else if (id == "report-log") {
+    g_reportIncludeLog = !g_reportIncludeLog;
+    g_reportStatus.clear();
+    InvalidateOverlayRect(ModalRect());
+  } else if (id == "report-copy") {
+    CopyBugReport();
+  } else if (id == "report-save") {
+    SaveBugReportLocal();
+  } else if (id == "report-type") {
+    if (g_comboReportType) {
+      ExpandComboForDropdown(g_comboReportType);
+      SetFocus(g_comboReportType);
+      SendMessageW(g_comboReportType, CB_SHOWDROPDOWN, TRUE, 0);
+    }
+  } else if (id == "report-field") {
+    FocusEditEnd(hit.data == 0 ? g_reportTitleEdit : g_reportDescEdit);
   } else if (id == "nt-customize") {
     g_customizeOpen = !g_customizeOpen;
     NativeLayoutOverlay();
@@ -9393,18 +9891,34 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
         PostMessageW(parent, WM_APP_FOCUS_EDIT, 0, (LPARAM)hwnd);
     }
   }
+  if (msg == WM_CHAR && wParam == VK_RETURN && id == 27)
+    return DefSubclassProc(hwnd, msg, wParam, lParam);  // a capo descrizione
   if (msg == WM_CHAR && (wParam == VK_RETURN || wParam == VK_ESCAPE))
     return 0;  // Invio/Esc gia' gestiti in WM_KEYDOWN, niente beep
   if (msg == WM_KEYDOWN) {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     bool modalEdit = id == 5 || id == 6 || id == 20 || id == 21 ||
-                     id == 22 || id == 25;
+                     id == 22 || id == 25 || id == 26 || id == 27;
     if (g_profileLocked && !modalEdit &&
         !(ctrl && shift && wParam == 'M') && wParam != VK_ESCAPE)
       return 0;
+    if (wParam == VK_TAB && (id == 26 || id == 27)) {
+      if (id == 26 && !shift) FocusEditEnd(g_reportDescEdit);
+      else if (id == 27 && shift) FocusEditEnd(g_reportTitleEdit);
+      else if (id == 27 && !shift && g_comboReportType)
+        SetFocus(g_comboReportType);
+      else return DefSubclassProc(hwnd, msg, wParam, lParam);
+      return 0;
+    }
     if (wParam == VK_RETURN) {
-      if (id == 1 || id == 2) {
+      if (id == 27 && ctrl) {
+        SendBugReportEmail();
+      } else if (id == 27) {
+        return DefSubclassProc(hwnd, msg, wParam, lParam);
+      } else if (id == 26) {
+        FocusEditEnd(g_reportDescEdit);
+      } else if (id == 1 || id == 2) {
         std::string v = TrimCopy(U(ControlText(hwnd)));
         if (!v.empty()) {
           g_focusIntentEdit = nullptr;
@@ -9512,6 +10026,11 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
   return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 void HandleComboChange(int id) {
+  if (id == 28) {
+    int idx = (int)SendMessageW(g_comboReportType, CB_GETCURSEL, 0, 0);
+    if (idx >= 0 && idx < 3) g_reportTypeIndex = idx;
+    return;
+  }
   if (g_profileLocked) return;
   if (id == 18) {
     const char* langs[] = {"en", "it", "es", "fr", "de", "pt"};
@@ -9659,7 +10178,9 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
       bool hasHit = ResolveOverlayHit(p, resolved);
       const Hit* hit = hasHit ? &resolved : nullptr;
       bool editHit = hit && (hit->id.rfind("focus-", 0) == 0 ||
-                             hit->id == "modal-field");
+                             hit->id == "modal-field" ||
+                             hit->id == "report-field" ||
+                             hit->id == "report-type");
       if (!editHit) {
         g_focusIntentEdit = nullptr;
         SetFocus(hwnd);
@@ -9712,6 +10233,12 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
       int delta = GET_WHEEL_DELTA_WPARAM(wParam);
       UiTab* active = ActiveTab();
       if (g_profileLocked) return 0;
+      if (g_modalOpen && g_modalKind == ModalKind::BugReport &&
+          RectContains(GetReportLayout().descField, p)) {
+        int lines = delta > 0 ? -3 : 3;
+        SendMessageW(g_reportDescEdit, EM_LINESCROLL, 0, lines);
+        return 0;
+      }
       if (g_panel != PanelKind::None && RectContains(PanelRect(), p)) {
         int step = (int)std::lround(-delta * S(64) / 120.0);
         int next = std::max(0, g_panelScroll + step);

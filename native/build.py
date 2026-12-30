@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.4 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.5 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.4 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.5 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,16 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.5: report bug dalla homepage.
+- Pulsante Segnala bug in basso a sinistra nella Nuova scheda:
+  pannello tipo/titolo/descrizione, versione FraBrowser/Windows/
+  WebView2 incluse automaticamente.
+- Invia via email apre il tuo client con report precompilato verso
+  musefra@muse.ai (privato, niente GitHub pubblico); FraBrowser non
+  invia nulla da solo, premi tu Invia. Alternative: Copia report e
+  Salva locale in %LOCALAPPDATA%\FraBrowser\reports.
+- Log tecnico escluso di default: incluso solo se spunti la casella
+  (ultima parte, percorsi utente redatti).
 Novita 3.5.4: updater senza GitHub API (niente HTTP 403 da limite API).
 - Controllo via redirect releases/latest e download diretto asset zip;
   fallback pagina release e Setup. Messaggi chiari se rete/asset mancano.
