@@ -1137,6 +1137,8 @@ Json SettingsJson() {
   s.Set("autofill", Json::MakeBool(g_settings.autofill));
   s.Set("passwordSave", Json::MakeBool(g_settings.passwordSave));
   s.Set("extensions", Json::MakeBool(g_settings.extensions));
+  s.Set("extensionsMigrated358",
+        Json::MakeBool(g_settings.extensionsMigrated358));
   s.Set("extPinsSet", Json::MakeBool(g_settings.extPinsSet));
   {
     Json pins = Json::MakeArr();

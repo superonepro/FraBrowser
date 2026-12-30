@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.7 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.8 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.7 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.8 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,23 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.8: estensioni installabili davvero (motore con estensioni).
+- Causa trovata: se un processo WebView2 precedente sullo stesso
+  profilo era nato senza estensioni (fallback o vecchia versione),
+  la creazione environment con AreBrowserExtensionsEnabled=TRUE
+  fallisce (ERROR_INVALID_STATE) e il vecchio fallback dopo pochi
+  secondi si agganciava proprio a quel processo senza estensioni:
+  sessione degradata, installazione impossibile, loop riavvii.
+- Ora con estensioni attive si riprova CON options finche' il
+  processo precedente non si chiude (fino a ~45 s, UI viva e
+  messaggio nel pannello Estensioni); fallback senza options solo
+  a budget esaurito o per errori diversi.
+- Migrazione una tantum: un "extensions":false salvato dalle
+  versioni vecchie (vecchio default) viene riattivato una volta;
+  dopo, il toggle in Impostazioni torna a comandare.
+- Diagnostica pannello con tentativi motore, fallback ed eventuale
+  HRESULT; stato estensioni del motore registrato dal tentativo
+  realmente riuscito.
 Novita 3.5.7: opzioni sito stile Chrome.
 - Pulsante tune/lucchetto a sinistra nella barra indirizzi: pannello
   con connessione HTTPS/HTTP, cookie reali del sito (conteggio ed

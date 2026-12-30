@@ -65,8 +65,11 @@ int main() {
   assert(fbext::IsNativeExecutableName("bin/helper.exe"));
   assert(!fbext::IsNativeExecutableName("js/helper.js"));
 
-  auto zip = StoredZip({{"manifest.json", "{\"manifest_version\":3}"},
-                        {"js/app.js", "console.log(1)"}});
+  auto zip = StoredZip(
+      {{"manifest.json",
+        "{\"manifest_version\":3,\"name\":\"Free Game Claimer\","
+        "\"version\":\"1.0.0\",\"permissions\":[\"storage\"]}"},
+       {"js/app.js", "console.log(1)"}});
   std::vector<fbzip::Entry> entries;
   std::string error;
   assert(fbzip::ListEntries(zip.data(), zip.size(), entries, error));
@@ -94,6 +97,17 @@ int main() {
   assert(info.version == 3);
   assert(info.zipOffset == 12 + header.size());
   assert(info.id.size() == 32 && fbext::IsValidExtensionId(info.id));
+  // Manifest estratto dal CRX: nome/versione leggibili (unpack ok).
+  std::vector<unsigned char> manifest;
+  assert(fbzip::ExtractEntryData(crx.data() + info.zipOffset,
+                                 crx.size() - info.zipOffset, entries[0],
+                                 1024 * 1024, manifest, error));
+  std::string manifestText(manifest.begin(), manifest.end());
+  assert(manifestText.find("Free Game Claimer") != std::string::npos);
+  assert(manifestText.find("\"version\":\"1.0.0\"") !=
+         std::string::npos);
+  assert(fbext::IsValidExtensionId(
+      "mndghaafpgiinfecbbbcppppiblmjepk"));  // Free Game Claimer
 
   // Geometria barre 3.4.5: font 15px logici, striscia EDIT minimo
   // 24px logici centrata nella pillola omnibox (34) e Nuova scheda

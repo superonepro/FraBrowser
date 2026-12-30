@@ -1,4 +1,4 @@
-// FraBrowser 3.5.7 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.8 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -47,8 +47,9 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "shortcut_logic.h"
 #include "report_logic.h"
 #include "default_browser.h"
+#include "env_logic.h"
 
-const char* const kAppVersion = "3.5.7";
+const char* const kAppVersion = "3.5.8";
 
 namespace {
 
@@ -670,6 +671,7 @@ struct Settings {
   bool autofill = false;
   bool passwordSave = false;
   bool extensions = true;  // 3.4.6: attive di default (niente loop riavvio)
+  bool extensionsMigrated358 = false;  // 3.5.8: migrazione una tantum
   std::vector<std::string> pinnedExtensions;  // icone toolbar (per profilo)
   bool extPinsSet = false;  // false = mostra le prime attive in automatico
   std::string accent = "orange";  // preset oppure custom
@@ -768,6 +770,9 @@ LONG_PTR g_savedExStyle = 0;
 bool g_savedPlacementValid = false;
 bool g_envRequested = false;  // environment chiesto (prima pagina web)
 bool g_envReady = false;
+HRESULT g_envLastHr = S_OK;    // ultimo HRESULT creazione environment
+bool g_envFallbackUsed = false;  // environment nato senza options
+int64_t g_envFirstFailUs = 0;    // primo fallimento (budget retry)
 int64_t g_envRequestUs = 0;
 bool g_envPrewarmed = false;
 int64_t g_perfStartQpc = 0;   // misura avvio (log diagnostico)
@@ -789,6 +794,7 @@ void NativeStartBrowser();
 void NativeOpenExternalUrl(const std::string& url);
 std::string g_externalUrl;  // link/file passato da Windows (predefinito)
 void NativeBeforeDestroy();
+namespace nativeui { void CloseExtPopup(); }  // native_ui.inc
 void NativeOnTimer(UINT_PTR id);
 void NativeThemeChanged();
 void NativeSaveDataNow();
@@ -1356,6 +1362,21 @@ void ApplySettingsJson(const Json& settings) {
   g_settings.passwordSave =
       settings.GetBool("passwordSave", g_settings.passwordSave);
   g_settings.extensions = settings.GetBool("extensions", g_settings.extensions);
+  g_settings.extensionsMigrated358 =
+      settings.GetBool("extensionsMigrated358", false);
+  // 3.5.8 migrazione una tantum: le versioni <=3.4.5 salvavano
+  // "extensions":false (vecchio default) a ogni salvataggio dati,
+  // quindi il falso restava per sempre anche dopo il nuovo default
+  // attivo della 3.4.6 e il motore nasceva senza estensioni.
+  // Senza marker forziamo attivo una volta sola; dopo, il toggle in
+  // Impostazioni torna a essere rispettato.
+  if (!g_settings.extensionsMigrated358) {
+    if (!g_settings.extensions)
+      LogLine("Estensioni: migrazione 3.5.8, impostazione salvata "
+              "spenta da vecchia versione -> attiva");
+    g_settings.extensions = true;
+    g_settings.extensionsMigrated358 = true;
+  }
   g_settings.extPinsSet = settings.GetBool("extPinsSet", false);
   g_settings.pinnedExtensions.clear();
   if (const Json* pins = settings.Find("pinnedExtensions");
@@ -2920,7 +2941,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.7", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.8", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3367,7 +3388,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.7 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.8 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4419,6 +4440,11 @@ std::string ExtDiagnosticsText() {
   out += ", profilo ";
   out += g_activeWebProfile.empty() ? "principale" : g_activeWebProfile;
   out += ", installate " + std::to_string(g_extensions.size());
+  out += ", tentativi motore " + std::to_string(g_envAttempt);
+  if (g_envFallbackUsed) out += ", FALLBACK senza options";
+  if (FAILED(g_envLastHr))
+    out += ", ultimo errore motore HRESULT " +
+           WideToUtf8(HrHex(g_envLastHr));
   if (pending.valid)
     out += ", installazione in attesa: " +
            (pending.id.empty() ? pending.folder : pending.id);
@@ -4836,7 +4862,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.7 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.8 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6013,7 +6039,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.7 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.8 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6249,6 +6275,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       NativeBeforeDestroy();
       KillTimer(hwnd, TIMER_LISTS);
       KillTimer(hwnd, TIMER_LISTS_FIRST);
+      CloseExtProfileHost();
+      nativeui::CloseExtPopup();
       for (auto& kv : g_tabs) {
         kv.second->closed = true;
         if (kv.second->ctrl) kv.second->ctrl->Close();
@@ -6441,7 +6469,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.7",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.8",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6592,7 +6620,19 @@ void ScheduleEnvRetry(bool useOptions, int delayMs, const char* why) {
     if (g_hwnd) PostMessageW(g_hwnd, WM_APP_ENV_RETRY, 0, 0);
   }).detach();
 }
+// Errori da processo browser precedente ancora vivo sullo stesso
+// userDataFolder con options diverse (es. estensioni spente da una
+// sessione fallback/vecchia versione): Microsoft documenta
+// ERROR_INVALID_STATE per AreBrowserExtensionsEnabled diverso su
+// environment gia' in esecuzione. In quel caso il fallback
+// options=nullptr si aggancia proprio al processo SENZA estensioni:
+// mai usarlo finche' quel processo non muore.
+bool EnvErrorIsLingeringProcess(HRESULT hr) {
+  return fbenv::IsLingeringProcessError((int32_t)hr);
+}
 void HandleEnvFailure(HRESULT hr, const char* where) {
+  g_envLastHr = hr;
+  if (!g_envFirstFailUs) g_envFirstFailUs = PerfNowUs();
   SetErrorDetail(L"creazione environment WebView2 fallita (" +
                  Utf8ToWide(where) + L", tentativo " +
                  std::to_wstring(g_envAttempt) + L"), HRESULT " + HrHex(hr));
@@ -6609,7 +6649,12 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
   }
   const bool runtime = g_runtimeDetected || RuntimeAvailable(false);
   LogLine(std::string("Environment fallito tentativo ") +
-          std::to_string(g_envAttempt) + ": runtime rilevato=" +
+          std::to_string(g_envAttempt) + " hr=" + WideToUtf8(HrHex(hr)) +
+          " (" + where + ")" +
+          (EnvErrorIsLingeringProcess(hr)
+               ? " processo precedente con options diverse"
+               : "") +
+          ": runtime rilevato=" +
           (runtime ? "si (niente installer)" : "no"));
   if (!runtime && !g_bootstrapTried && g_envAttempt >= 3) {
     g_bootstrapTried = true;
@@ -6620,20 +6665,42 @@ void HandleEnvFailure(HRESULT hr, const char* where) {
     StartEnvironment(true);
     return;
   }
-  if (g_envAttempt <= 4) {
+  // 3.5.8: con le estensioni attive e un processo precedente con
+  // options diverse, riprova CON options finche' quel processo non
+  // muore (budget ~45 s, UI viva, messaggio nel pannello). Il vecchio
+  // fallback dopo 4 tentativi (~7,5 s) agganciava il processo senza
+  // estensioni e la sessione restava degradata: installazione
+  // impossibile e loop di riavvii. Fallback senza options solo a
+  // budget esaurito, o subito per errori non da processo precedente
+  // (options davvero rifiutate: meglio pagine senza estensioni che
+  // browser bloccato), o se le estensioni sono spente dall'utente.
+  const double failSecs =
+      (PerfNowUs() - g_envFirstFailUs) / 1000000.0;
+  if (fbenv::ShouldRetryWithOptions(g_settings.extensions, (int32_t)hr,
+                                    failSecs, g_envFallbackUsed)) {
+    SetExtMsg("Motore in avvio con estensioni: attendo che il "
+              "processo WebView2 precedente si chiuda (tentativo " +
+              std::to_string(g_envAttempt) + ")...");
+    ScheduleEnvRetry(true, g_envAttempt <= 2 ? 500 : 2000,
+                     "processo precedente con options diverse, "
+                     "riprovo CON options (estensioni)");
+    return;
+  }
+  if (g_envAttempt <= 4 && !g_envFallbackUsed) {
     const int delays[] = {500, 1000, 2000, 4000};
     ScheduleEnvRetry(true, delays[g_envAttempt - 1],
                      "profilo/processo precedente, riprovo con options");
     return;
   }
-  if (g_envAttempt == 5) {
+  if (!g_envFallbackUsed) {
+    g_envFallbackUsed = true;
     LogLine("Environment: fallback options=nullptr per sbloccare "
             "ricerca/pagine; estensioni possono mancare in sessione");
     ScheduleEnvRetry(false, 500, "ultima spiaggia senza options");
     return;
   }
-  if (g_envAttempt == 6) {
-    ScheduleEnvRetry(false, 2000, "ultima spiaggia, secondo tentativo");
+  if (g_envAttempt <= 30) {
+    ScheduleEnvRetry(false, 2000, "ultima spiaggia, riprovo");
     return;
   }
   ShowRuntimeMissing();
@@ -6648,8 +6715,11 @@ void StartEnvironment(bool useOptions) {
           (useOptions ? " (options con argomenti RAM)"
                       : " (options=nullptr)") +
           ", userData=" + WideToUtf8(userData));
+  const bool attemptUseOptions = useOptions;
+  const bool attemptExtensions = useOptions && g_settings.extensions;
   auto* envHandler = MakeHandler<EnvCompletedHandler>(
-      [](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
+      [attemptUseOptions, attemptExtensions](
+          HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
         if (FAILED(hr) || !env) {
           HandleEnvFailure(hr, "callback");
           return S_OK;
@@ -6667,6 +6737,11 @@ void StartEnvironment(bool useOptions) {
             g_webview2Version = TakeCoString(versionP);
         }
         LogLine("Versione runtime in uso: " + g_webview2Version);
+        // Stato vero di QUESTO tentativo (niente globali scritti
+        // prima del completamento asincrono e ribaltati dai retry).
+        g_envExtensionsEnabled = attemptExtensions;
+        g_envFallbackUsed = !attemptUseOptions;
+        g_envLastHr = S_OK;
         g_envReady = true;
         LogLine(std::string("Environment pronto: estensioni nel motore ") +
                 (g_envExtensionsEnabled ? "ATTIVE" : "spente") +
@@ -6694,7 +6769,9 @@ void StartEnvironment(bool useOptions) {
   LogLine(std::string("Environment: tentativo ") +
           std::to_string(g_envAttempt) + " useOptions=" +
           (useOptions ? "si" : "no") + " impostazioneEstensioni=" +
-          (g_settings.extensions ? "attiva" : "spenta"));
+          (g_settings.extensions ? "attiva" : "spenta") +
+          " AreBrowserExtensionsEnabled=" +
+          (attemptExtensions ? "TRUE" : "FALSE"));
   if (useOptions) {
     options = MakeHandler<EnvOptions>();
     options->put_AdditionalBrowserArguments(BuildBrowserArguments().c_str());
@@ -6702,14 +6779,11 @@ void StartEnvironment(bool useOptions) {
         g_settings.trackingPrevention ? TRUE : FALSE);
     options->put_AreBrowserExtensionsEnabled(
         g_settings.extensions ? TRUE : FALSE);
-    g_envExtensionsEnabled = g_settings.extensions;
     // Lingua motore/pagine (Accept-Language): vale dalla creazione
     // dell'environment, quindi dal riavvio se cambiata a caldo.
     options->put_Language(Utf8ToWide(LangLocale()).c_str());
     LogLineW(L"AdditionalBrowserArguments: " + BuildBrowserArguments());
   }
-  if (!useOptions) g_envExtensionsEnabled = false;
-  else g_envExtensionsEnabled = g_settings.extensions;
   HRESULT hr = g_createEnv(nullptr, userData.c_str(), options, envHandler);
   if (options) ReleaseHandler(options);
   ReleaseHandler(envHandler);
@@ -6924,8 +6998,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.7.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.7.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.8.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.8.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
