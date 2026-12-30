@@ -1,4 +1,4 @@
-// FraBrowser 3.5.10 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.12 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -24,6 +24,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -49,8 +50,10 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "default_browser.h"
 #include "env_logic.h"
 #include "ext_refresh_logic.h"
+#include "updater_logic.h"
+#include "perf_logic.h"
 
-const char* const kAppVersion = "3.5.10";
+const char* const kAppVersion = "3.5.12";
 
 namespace {
 
@@ -1133,10 +1136,14 @@ void RestoreDataBackupIfNeeded() {
 // il log diagnostico dice cosa blocca click/menu senza diventare lui
 // stesso il collo di bottiglia (LogLine apre/scrive/chiude il file).
 int64_t PerfNowUs() {
-  LARGE_INTEGER now{}, freq{};
+  static const int64_t freq = [] {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    return (int64_t)f.QuadPart;
+  }();
+  LARGE_INTEGER now{};
   QueryPerformanceCounter(&now);
-  QueryPerformanceFrequency(&freq);
-  return freq.QuadPart ? now.QuadPart * 1000000 / freq.QuadPart : 0;
+  return freq ? now.QuadPart * 1000000 / freq : 0;
 }
 void PerfSlow(const char* label, double ms) {
   if (ms < 8.0) return;
@@ -1236,24 +1243,27 @@ DomainStore BuiltinStore() {
 
 // ---------------------------------------------------------------------- URL
 std::string HostOf(const std::string& url) {
+  // Una sola allocazione (3.5.12): indici su url, niente substr auth/host
+  // intermedi; gira su ogni richiesta web (Shields).
   size_t scheme = url.find("://");
   if (scheme == std::string::npos) return std::string();
   size_t begin = scheme + 3;
   size_t end = url.find_first_of("/?#", begin);
-  std::string auth = url.substr(begin, end == std::string::npos
-                                           ? std::string::npos
-                                           : end - begin);
-  size_t at = auth.rfind('@');
-  if (at != std::string::npos) auth = auth.substr(at + 1);
-  std::string host;
-  if (!auth.empty() && auth[0] == '[') {  // IPv6
-    size_t close = auth.find(']');
-    host = close == std::string::npos ? auth : auth.substr(1, close - 1);
+  if (end == std::string::npos) end = url.size();
+  size_t at = url.rfind('@', end - 1);
+  if (at != std::string::npos && at >= begin) begin = at + 1;
+  size_t hostEnd = end;
+  if (begin < end && url[begin] == '[') {  // IPv6
+    size_t close = url.find(']', begin);
+    if (close != std::string::npos && close < end) {
+      begin += 1;
+      hostEnd = close;
+    }
   } else {
-    size_t colon = auth.find(':');
-    host = colon == std::string::npos ? auth : auth.substr(0, colon);
+    size_t colon = url.find(':', begin);
+    if (colon != std::string::npos && colon < end) hostEnd = colon;
   }
-  host = ToLower(host);
+  std::string host = ToLower(url.substr(begin, hostEnd - begin));
   while (!host.empty() && host.back() == '.') host.pop_back();
   return host;
 }
@@ -1290,7 +1300,7 @@ bool SuffixMatch(const std::string& host, const DomainStore& set) {
 bool IsWhitelisted(const std::string& host) {
   if (host.empty()) return false;
   for (const std::string& w : g_settings.whitelist)
-    if (host == w || EndsWith(host, ("." + w).c_str())) return true;
+    if (fbperf::HostMatchesDomain(host, w)) return true;
   return false;
 }
 // Domini core mai bloccati da Shields: senza questi YouTube perde header,
@@ -1302,15 +1312,12 @@ bool IsCriticalDomain(const std::string& host) {
       "googlevideo.com", "ggpht.com", "googleusercontent.com", "gstatic.com",
   };
   for (const char* d : kCritical)
-    if (host == d || EndsWith(host, (std::string(".") + d).c_str())) return true;
+    if (fbperf::HostMatchesDomain(host, d)) return true;
   return false;
 }
-std::string Registrable(const std::string& host) {
-  size_t last = host.rfind('.');
-  if (last == std::string::npos) return host;
-  size_t prev = host.rfind('.', last - 1);
-  if (prev == std::string::npos) return host;
-  return host.substr(prev + 1);
+// Vista senza allocazioni (perf_logic.h): confronti per richiesta.
+std::string_view Registrable(const std::string& host) {
+  return fbperf::RegistrableView(host);
 }
 // Equivalente di AGGRESSIVE_RE di main.js, con ricerche di sottostringa
 // sull'URL in minuscolo.
@@ -2469,7 +2476,7 @@ HRESULT OnWebResource(int64_t tabId, ICoreWebView2* sender,
   // annuncio e pagead. NON googlevideo.com: li' viaggia anche il video
   // vero, bloccarlo romperebbe la riproduzione (pre-roll gestito da
   // Shields sul player: skip/mute/velocita').
-  if ((host == "youtube.com" || EndsWith(host, ".youtube.com")) &&
+  if (fbperf::HostMatchesDomain(host, "youtube.com") &&
       (url.find("/api/stats/ads") != std::string::npos ||
        url.find("/pagead/") != std::string::npos ||
        url.find("/ptracking") != std::string::npos)) {
@@ -3026,7 +3033,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.10", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.12", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3458,7 +3465,8 @@ struct HttpsResult {
 // quindi niente HTTP 403 da limite API anonimo).
 HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
                          bool followRedirect, size_t maxBytes,
-                         const std::function<void(size_t, size_t)>& progress) {
+                         const std::function<void(size_t, size_t)>& progress,
+                         bool noCache = false) {
   HttpsResult result;
   if (!StartsWith(url, "https://")) {
     result.error = "URL non HTTPS rifiutato";
@@ -3473,7 +3481,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.10 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.12 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -3492,9 +3500,16 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
   HINTERNET req = conn ? WinHttpOpenRequest(
                              conn, method, Utf8ToWide(path).c_str(), nullptr,
                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                             WINHTTP_FLAG_SECURE)
+                             WINHTTP_FLAG_SECURE |
+                                 (noCache ? WINHTTP_FLAG_REFRESH : 0))
                        : nullptr;
-  const wchar_t* headers = L"Accept: */*\r\n";
+  // Updater (3.5.11): niente cache WinHTTP/proxy/CDN per controllo
+  // release e asset. WINHTTP_FLAG_REFRESH forza reload; header
+  // no-cache impediscono risposte stale da intermediari.
+  const wchar_t* headers =
+      noCache ? L"Accept: */*\r\nCache-Control: no-cache, no-store, "
+                L"max-age=0\r\nPragma: no-cache\r\n"
+              : L"Accept: */*\r\n";
   if (req && WinHttpSendRequest(req, headers, (DWORD)-1,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
       WinHttpReceiveResponse(req, nullptr)) {
@@ -3558,18 +3573,20 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
   return result;
 }
 HttpsResult DownloadHttps(const std::string& url, size_t maxBytes,
-                          const std::function<void(size_t, size_t)>& progress) {
-  return HttpsRequest(url, L"GET", true, maxBytes, progress);
+                          const std::function<void(size_t, size_t)>& progress,
+                          bool noCache = false) {
+  return HttpsRequest(url, L"GET", true, maxBytes, progress, noCache);
 }
-// Tag da URL .../releases/tag/vX.Y.Z (assoluto o relativo).
+// Tag da URL .../releases/tag/vX.Y.Z: logica pura testata.
 std::string TagFromReleaseUrl(const std::string& url) {
-  const std::string marker = "/releases/tag/";
-  size_t pos = url.find(marker);
-  if (pos == std::string::npos) return "";
-  std::string tag = url.substr(pos + marker.size());
-  size_t cut = tag.find_first_of("/?#\"'<> ");
-  if (cut != std::string::npos) tag = tag.substr(0, cut);
-  return tag;
+  return fbupdater::TagFromReleaseUrl(url);
+}
+uint64_t UpdateCacheNonce() {
+  static std::atomic<uint64_t> counter{0};
+  uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::system_clock::now().time_since_epoch())
+                     .count();
+  return now * 1000 + (++counter % 1000);
 }
 
 void StartUpdateCheck(bool manual) {
@@ -3592,8 +3609,11 @@ void StartUpdateCheck(bool manual) {
     const std::string base =
         "https://github.com/superonepro/FraBrowser/releases";
     std::string tag, lastError;
+    uint64_t nonce = UpdateCacheNonce();
     {
-      HttpsResult res = HttpsRequest(base + "/latest", L"HEAD", false, 0, nullptr);
+      HttpsResult res = HttpsRequest(
+          fbupdater::CacheBustUrl(base + "/latest", nonce), L"HEAD", false,
+          0, nullptr, true);
       LogLine("Updater: HEAD releases/latest status=" +
               std::to_string(res.status) + " location=" + res.location +
               (res.error.empty() ? "" : " error=" + res.error) +
@@ -3602,19 +3622,37 @@ void StartUpdateCheck(bool manual) {
       if (tag.empty()) lastError = res.error.empty() ? "redirect release non letto" : res.error;
     }
     if (tag.empty()) {  // alcuni proxy rifiutano HEAD: riprova GET
-      HttpsResult res = HttpsRequest(base + "/latest", L"GET", false, 0, nullptr);
+      HttpsResult res = HttpsRequest(
+          fbupdater::CacheBustUrl(base + "/latest", UpdateCacheNonce()),
+          L"GET", false, 0, nullptr, true);
       LogLine("Updater: GET releases/latest status=" +
               std::to_string(res.status) + " location=" + res.location +
               (res.error.empty() ? "" : " error=" + res.error));
       tag = TagFromReleaseUrl(res.location);
       if (tag.empty() && !res.error.empty()) lastError = res.error;
     }
-    if (tag.empty()) {  // fallback: primo tag nella pagina release
-      HttpsResult res = DownloadHttps(base, 4u * 1024 * 1024, nullptr);
-      LogLine("Updater: GET releases status=" + std::to_string(res.status) +
+    // Controllo incrociato anti-cache (3.5.12): se il redirect manca
+    // oppure dice una versione <= attuale, leggi anche la pagina
+    // release cache-bust/no-cache e prendi il tag numerico piu' alto.
+    // Cosi' un latest stale (3.5.9 dopo pubblicazione 3.5.10) non
+    // nasconde la release nuova.
+    std::string redirectLatest = tag;
+    if (!redirectLatest.empty() &&
+        (redirectLatest[0] == 'v' || redirectLatest[0] == 'V'))
+      redirectLatest = redirectLatest.substr(1);
+    if (tag.empty() || CompareVersions(redirectLatest, kAppVersion) <= 0) {
+      HttpsResult res = DownloadHttps(
+          fbupdater::CacheBustUrl(base, UpdateCacheNonce()),
+          4u * 1024 * 1024, nullptr, true);
+      std::string pageTag = fbupdater::HighestReleaseTag(res.body);
+      LogLine("Updater: GET releases no-cache status=" +
+              std::to_string(res.status) +
               " bytes=" + std::to_string(res.body.size()) +
+              " pageTag=" + pageTag +
               (res.error.empty() ? "" : " error=" + res.error));
-      tag = TagFromReleaseUrl(res.body);
+      if (!pageTag.empty() &&
+          (tag.empty() || CompareVersions(pageTag, tag) > 0))
+        tag = pageTag;
       if (tag.empty())
         lastError = res.error.empty() ? "nessuna release trovata su GitHub" : res.error;
     }
@@ -3636,11 +3674,15 @@ void StartUpdateCheck(bool manual) {
     std::string setupUrl = base + "/download/" + tag + "/FraBrowser-Setup.exe";
     std::string assetUrl;
     if (CompareVersions(latest, kAppVersion) > 0) {
-      HttpsResult z = HttpsRequest(zipUrl, L"HEAD", false, 0, nullptr);
+      HttpsResult z = HttpsRequest(
+          fbupdater::CacheBustUrl(zipUrl, UpdateCacheNonce()), L"HEAD",
+          false, 0, nullptr, true);
       LogLine("Updater: HEAD zip status=" + std::to_string(z.status));
       if (z.ok || z.status == 200) assetUrl = zipUrl;
       else {
-        HttpsResult su = HttpsRequest(setupUrl, L"HEAD", false, 0, nullptr);
+        HttpsResult su = HttpsRequest(
+            fbupdater::CacheBustUrl(setupUrl, UpdateCacheNonce()), L"HEAD",
+            false, 0, nullptr, true);
         LogLine("Updater: HEAD setup status=" + std::to_string(su.status));
         if (su.ok || su.status == 200) assetUrl = setupUrl;
       }
@@ -3728,7 +3770,8 @@ void StartUpdateInstall() {
     };
     int lastPct = -1;
     HttpsResult res = DownloadHttps(
-        assetUrl, 100u * 1024 * 1024,
+        fbupdater::CacheBustUrl(assetUrl, UpdateCacheNonce()),
+        100u * 1024 * 1024,
         [&](size_t got, size_t total) {
           size_t denom = total ? total : (size_t)std::max<int64_t>(assetSize, 1);
           int pct = denom ? (int)std::min<size_t>(100, got * 100 / denom) : 0;
@@ -3739,7 +3782,8 @@ void StartUpdateInstall() {
                                std::to_string(pct) + "%",
                            pct);
           }
-        });
+        },
+        true);
     if (!res.ok) {
       fail("Download aggiornamento fallito: " + res.error + ". Riprova o scarica FraBrowser-Setup.exe da github.com/superonepro/FraBrowser/releases.");
       return;
@@ -5006,7 +5050,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.10 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.12 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6246,7 +6290,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.10 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.12 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6676,7 +6720,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.10",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.12",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7000,7 +7044,7 @@ void EnsureEnvironment(const char* reason) {
           (g_envPrewarmed ? " (prewarm)" : ""));
   StartEnvironment(0);
 }
-// Prewarm intelligente (3.5.6): crea SOLO l'environment (processo
+// Prewarm intelligente (3.5.6, ritardo 400 ms dalla 3.5.12): crea SOLO l'environment (processo
 // browser WebView2), nessun controller/renderer e nessuna pagina.
 // La prima navigazione salta cosi' la parte piu' lenta (spawn del
 // processo motore + apertura profilo/cookie) pagando solo controller
@@ -7200,8 +7244,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.10.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.10.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.12.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.12.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -7272,7 +7316,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   PerfMark("finestra UI nativa visibile");
   // Liste Shields: thread async, ma avviato dopo il prewarm per non
   // contendere CPU/disco con lo spawn del motore (builtin attivi).
-  SetTimer(g_hwnd, TIMER_PREWARM, 1200, nullptr);
+  SetTimer(g_hwnd, TIMER_PREWARM, fbperf::kPrewarmDelayMs, nullptr);
   SetTimer(g_hwnd, TIMER_DEFERRED_SYNC, 3500, nullptr);
 
   LogLine(std::string("Accelerazione hardware: ") +

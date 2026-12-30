@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.10 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.12 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.10 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.12 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,27 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.12: piu' veloce davvero (niente "100x": misure oneste).
+- Dal log reale: avvio caldo finestra visibile 152 ms, paint chrome
+  ~11 ms, primo paint overlay 78,6 ms. Colli trovati nel codice:
+  repaint chrome intera a ogni tick animazione, sfondo Nuova scheda
+  ricopiato tutto sotto menu/pannelli, fill a tutto contenuto,
+  compositing GDI+ HighQuality su GPU software, allocazioni stringa
+  su ogni richiesta web (Shields), prewarm a 1,2 s.
+- Ora: chrome ridipinta solo se si muove lei (schede/spinner/pop),
+  paint mirati sul dirty rect (hover 42x42 invece di 1280x86 px),
+  sfondo Nuova scheda solo area sporca, logo/saluto/ricerca/
+  scorciatoie fuori area saltati, ombre con uno strato in meno,
+  matching host senza allocazioni (benchmark logico 2,3x),
+  prewarm environment a 400 ms, niente enumerazione font a vuoto.
+- Funzioni, RAM, cookie/login, estensioni e Shields invariati.
+Novita 3.5.11: updater anti-cache e repaint pulito.
+- Controllo release con cache-bust univoco, header no-cache e
+  WINHTTP_FLAG_REFRESH: niente latest stale dopo una pubblicazione.
+- Se redirect latest manca o dice versione <= attuale, controllo
+  incrociato pagina release no-cache e tag numerico piu alto.
+- Impostazioni: pulsante aggiornamenti cancellato opaco e
+  ridisegnato senza alpha hover; niente testo vecchio in ghost.
 Novita 3.5.10: niente crash aprendo il menu Estensioni.
 - Causa: da Nuova scheda il refresh lista rientrava in se stesso
   all'infinito tramite il profilo temporaneo (stack overflow),

@@ -550,13 +550,15 @@ HFONT Font(int px, int weight = FW_NORMAL) {
   auto key = std::make_pair(scaled, weight);
   auto it = g_fonts.find(key);
   if (it != g_fonts.end()) return it->second;
+  bool poppins = EnsureEmbeddedPoppins();
+  // Enumerazione famiglie solo nel fallback Segoe (3.5.12): con
+  // Poppins incorporato era lavoro a vuoto al primo paint.
   static int variableText = -1, variableDisplay = -1;
-  if (variableText < 0) {
+  if (!poppins && variableText < 0) {
     variableText = FontFamilyAvailable(L"Segoe UI Variable Text") ? 1 : 0;
     variableDisplay =
         FontFamilyAvailable(L"Segoe UI Variable Display") ? 1 : 0;
   }
-  bool poppins = EnsureEmbeddedPoppins();
   const wchar_t* family = poppins
                               ? (weight >= FW_MEDIUM ? L"Poppins Medium"
                                                      : L"Poppins")
@@ -2332,8 +2334,11 @@ void ConfigureGraphics(Gdiplus::Graphics* g) {
   g->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   g->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
   g->SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-  g->SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-  g->SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+  // 3.5.12: compositing/interpolazione HighQuality costavano su GPU
+  // software a ogni forma alpha; AA delle forme resta (SmoothingMode),
+  // favicon/icone scalano in bilineare (16-20px: differenza invisibile).
+  g->SetCompositingQuality(Gdiplus::CompositingQualityHighSpeed);
+  g->SetInterpolationMode(Gdiplus::InterpolationModeBilinear);
 }
 struct ShapeGraphics {
   Gdiplus::Graphics* g = nullptr;
@@ -2520,7 +2525,7 @@ void SoftShadow(HDC dc, RECT r, int radius, int blur = -1,
   blur = std::min(blur, S(10));
   offsetY = std::min(offsetY, S(3));
   alpha = std::min(alpha, g_pal.light ? 34 : 48);
-  int steps = 4;
+  int steps = 3;  // 3.5.12: uno strato alpha in meno per ombra
   for (int i = steps; i >= 1; --i) {
     int grow = std::max(1, blur * i / steps);
     RECT sr = r;
@@ -4714,22 +4719,32 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   if (g_fullscreen) { g_buildHits = true; return; }
   // Solo chrome + frame: il contenuto e' dei figli (overlay/WebView)
   // e la finestra ha WS_CLIPCHILDREN, niente paint sopra di loro.
-  FillRectC(dc, RECT{0, 0, client.right, ChromeTop()}, g_pal.strip);
+  // 3.5.12: riempi solo l'intersezione col dirty rect. Prima un hover
+  // da 42px ridipingeva striscia+toolbar+frame interi (~11 ms log).
+  auto fillDirty = [&](RECT r, COLORREF c) {
+    RECT in{};
+    if (IntersectRect(&in, &r, &dirty)) FillRectC(dc, in, c);
+  };
+  fillDirty(RECT{0, 0, client.right, ChromeTop()}, g_pal.strip);
   int frameInset = IsZoomed(g_hwnd) ? 0 : S(6);
   if (frameInset > 0) {
-    FillRectC(dc, RECT{0, ChromeTop(), frameInset, client.bottom}, g_pal.strip);
-    FillRectC(dc, RECT{client.right - frameInset, ChromeTop(), client.right,
-                       client.bottom}, g_pal.strip);
-    FillRectC(dc, RECT{0, client.bottom - frameInset, client.right,
-                       client.bottom}, g_pal.strip);
+    fillDirty(RECT{0, ChromeTop(), frameInset, client.bottom}, g_pal.strip);
+    fillDirty(RECT{client.right - frameInset, ChromeTop(), client.right,
+                   client.bottom}, g_pal.strip);
+    fillDirty(RECT{0, client.bottom - frameInset, client.right,
+                   client.bottom}, g_pal.strip);
   }
   // Cornice resize visibile ai lati/basso (contenuto inset).
   // Barra schede = titlebar integrata.
   if (paintStrip) {
-  FillRectC(dc, TabStripRect(), g_pal.strip);
+  fillDirty(TabStripRect(), g_pal.strip);
   LayoutTabRects();
   for (auto& t : g_uiTabs) {
     if (t.animW < 4) continue;
+    // Scheda fuori dal dirty: niente icona/testo/forme (hit gia' pronti).
+    RECT tabArea = t.rect;
+    InflateRect(&tabArea, S(2), S(2));
+    if (!RectsIntersect(tabArea, dirty)) continue;
     bool active = t.id == g_activeUiId;
     bool hover = HitHovered("tab", t.id);
     COLORREF bg = active ? g_pal.tabActive
@@ -4803,17 +4818,21 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
     LineC(dc, cx, cy - S(6), cx, cy + S(6), g_pal.text, 1);
   }
   AddHit(g_mainHits, ntb, "new-tab", 0, L"Nuova scheda (Ctrl+T)");
-  PaintCaptionButtons(dc);
+  if (RectsIntersect(dirty, RECT{client.right - CaptionWidth(), 0,
+                                   client.right, TabStripH()}))
+    PaintCaptionButtons(dc);
   }
   if (!paintToolbar) { g_buildHits = true; return; }
   // Toolbar.
-  FillRectC(dc, ToolbarRect(), g_pal.toolbar);
-  LineC(dc, 0, ChromeTop() - S(1), client.right, ChromeTop() - S(1),
+  fillDirty(ToolbarRect(), g_pal.toolbar);
+  LineC(dc, std::max(0L, dirty.left), ChromeTop() - S(1),
+        std::min((long)client.right, dirty.right), ChromeTop() - S(1),
         g_pal.light ? g_pal.border : RGB(0x1b, 0x1c, 0x1f), 1);
   ToolbarGeom tg = GetToolbarGeom();
   UiTab* active = ActiveTab();
   auto navButton = [&](RECT r, const char* id, const wchar_t* tip,
                        bool enabled, int icon) {
+    if (!RectsIntersect(r, dirty)) return;
     if (enabled && HitHovered(id)) CircleC(dc, r, g_pal.hover);
     COLORREF c = enabled ? g_pal.text : g_pal.muted;
     if (!enabled) c = g_pal.border;
@@ -5014,8 +5033,18 @@ void PaintButton(HDC dc, RECT r, const std::wstring& label,
                                  : g_pal.accent;
   if (!enabled) fg = g_pal.muted;
   int buttonRadius = (r.bottom - r.top) / 2;
-  RoundRectC(dc, r, buttonRadius, bg,
-             primary ? bg : g_pal.border, 1);
+  if (g_settingsFastPaint) {
+    // Repaint pulito Impostazioni (3.5.11): cancella opaco l'intero
+    // rettangolo pulsante e disegna senza alpha hover. Prima, al
+    // cambio label Controllo... -> Controlla aggiornamenti, il testo
+    // vecchio poteva restare in ghost sotto il nuovo in paint parziali.
+    FillRectC(dc, r, g_pal.card);
+    RoundRectAlphaC(dc, r, buttonRadius, bg, 255,
+                    primary ? bg : g_pal.border, 1);
+  } else {
+    RoundRectC(dc, r, buttonRadius, bg,
+               primary ? bg : g_pal.border, 1);
+  }
   TextC(dc, label, r, fg, 13, primary ? FW_MEDIUM : FW_MEDIUM,
         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
   AddHit(g_overlayHits, r, id, data);
@@ -5069,11 +5098,17 @@ void PaintNewTab(HDC dc, RECT content) {
   if (g_ntBgBmp && g_ntBgW == bw && g_ntBgH == bh &&
       g_ntBgLight == g_pal.light && g_ntBgAccent == AccentColor() &&
       g_ntBgKey == bgKey) {
-    HDC mem = CreateCompatibleDC(dc);
-    HGDIOBJ old = SelectObject(mem, g_ntBgBmp);
-    BitBlt(dc, content.left, content.top, bw, bh, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, old);
-    DeleteDC(mem);
+    // Solo il dirty rect (3.5.12): menu sopra Nuova scheda non deve
+    // ricopiare ~914k px di sfondo a ogni frame di animazione.
+    RECT in{};
+    if (IntersectRect(&in, &content, &g_paintDirty)) {
+      HDC mem = CreateCompatibleDC(dc);
+      HGDIOBJ old = SelectObject(mem, g_ntBgBmp);
+      BitBlt(dc, in.left, in.top, in.right - in.left, in.bottom - in.top,
+             mem, in.left - content.left, in.top - content.top, SRCCOPY);
+      SelectObject(mem, old);
+      DeleteDC(mem);
+    }
   } else {
   {
     ShapeGraphics sg(dc);
@@ -5146,10 +5181,14 @@ void PaintNewTab(HDC dc, RECT content) {
   int cx = (content.left + content.right) / 2;
   int cy = content.top + (content.bottom - content.top) / 2;
   int rise = (int)std::lround((1 - EaseOut(g_contentAnim)) * S(8));
-  if (!g_settings.customTheme) FillRectC(dc, content, g_pal.ntBg2);
+  if (!g_settings.customTheme) {
+    RECT in{};
+    if (IntersectRect(&in, &content, &g_paintDirty))
+      FillRectC(dc, in, g_pal.ntBg2);
+  }
   // Logo testuale pulito come Nuova scheda Chrome: niente card/globo.
   RECT logo{cx - S(190), cy - S(154) + rise, cx + S(190), cy - S(100) + rise};
-  {
+  if (RectsIntersect(logo, g_paintDirty)) {
     std::wstring fra = L"Fra", browser = L"Browser";
     int w1 = TextWidth(dc, fra, 44, FW_MEDIUM);
     int w2 = TextWidth(dc, browser, 44, FW_MEDIUM);
@@ -5159,7 +5198,9 @@ void PaintNewTab(HDC dc, RECT content) {
     TextC(dc, browser, RECT{x + w1, logo.top, x + w1 + w2 + S(4), logo.bottom},
           g_pal.muted, 44, FW_MEDIUM);
   }
-  if (g_prefGreeting) {
+  RECT greetArea{cx - S(300), cy - S(92) + rise, cx + S(300),
+                 cy - S(46) + rise};
+  if (g_prefGreeting && RectsIntersect(greetArea, g_paintDirty)) {
     SYSTEMTIME st{};
     GetLocalTime(&st);
     const wchar_t* hello = st.wHour < 6    ? L"Buonanotte"
@@ -5198,14 +5239,16 @@ void PaintNewTab(HDC dc, RECT content) {
   RECT search = NewTabSearchRect();
   search.top += rise;
   search.bottom += rise;
-  if (g_pal.light && !g_settings.customTheme)
-    SoftShadow(dc, search, S(22), S(6), S(1), 28);
-  RoundRectC(dc, search, S(22), NewTabSearchBg(),
-             g_pal.light ? g_pal.border : CLR_INVALID, 1);
+  if (RectsIntersect(search, g_paintDirty)) {
+    if (g_pal.light && !g_settings.customTheme)
+      SoftShadow(dc, search, S(22), S(6), S(1), 28);
+    RoundRectC(dc, search, S(22), NewTabSearchBg(),
+               g_pal.light ? g_pal.border : CLR_INVALID, 1);
+    IconSearch(dc, RECT{search.left + S(13), search.top + S(10),
+                        search.left + S(41), search.bottom - S(10)},
+               g_pal.muted);
+  }
   AddHit(g_overlayHits, search, "focus-ntsearch");
-  IconSearch(dc, RECT{search.left + S(13), search.top + S(10),
-                      search.left + S(41), search.bottom - S(10)},
-             g_pal.muted);
   if (g_prefShortcuts) {
     static std::vector<ShortcutItem> allCache;
     static std::string allCacheKey;
@@ -5232,6 +5275,7 @@ void PaintNewTab(HDC dc, RECT content) {
       int x = cx - rowW / 2 + col * tileW;
       int y = startY + row * tileH;
       RECT tile{x, y, x + tileW, y + tileH};
+      if (!RectsIntersect(tile, g_paintDirty)) continue;
       bool isAdd = i == all.size();
       bool hover = HitHovered(isAdd ? "nt-add" : "nt-shortcut", (int64_t)i);
       int lift = 0;
@@ -5948,7 +5992,8 @@ void PaintSettings(HDC dc, RECT content) {
                                ? "Versione attuale: " +
                                      std::string(kAppVersion)
                                : g_updateUi.message;
-      rowText(r, L"Aggiornamenti", W(status), 380);
+      rowText(r, L"Aggiornamenti", W(status),
+              g_updateUi.state == "available" ? 430 : 250);
       bool busy = g_updateUi.state == "checking" ||
                   g_updateUi.state == "downloading" ||
                   g_updateUi.state == "installing" ||
@@ -6300,11 +6345,11 @@ void PaintPanel(HDC dc) {
     return;
   }
   // Ombra morbida a sinistra + pannello sollevato.
-  for (int i = S(18); i >= S(2); i -= std::max(1, S(2))) {
+  for (int i = S(18); i >= S(3); i -= std::max(1, S(3))) {
     int a = (int)std::lround((g_pal.light ? 34 : 72) *
                              (1.0 - (double)i / (S(20))));
     FillRectAlphaC(dc, RECT{pr.left - i, pr.top, pr.left, pr.bottom},
-                   RGB(0, 0, 0), std::max(2, a / 4));
+                   RGB(0, 0, 0), std::max(2, a / 3));
   }
   FillRectC(dc, pr, g_pal.panel);
   LineC(dc, pr.left, pr.top, pr.left, pr.bottom, g_pal.border, 1);
@@ -7114,7 +7159,12 @@ void PaintOverlay(HDC paintDc, const RECT& dirty) {
     g_overlayHits.clear();
     g_overlayHits.reserve(64);
   }
-  FillRectC(dc, dirty, g_pal.strip);
+  // Nuova scheda/Impostazioni ridipingono il loro fondo nel dirty:
+  // niente fill pieno prima (3.5.12). Sopra pagina web serve invece
+  // per ombre/angoli dei pannelli flottanti.
+  bool underlyingPaints = active && active->kind != TabKind::Web &&
+                          !g_fullscreen;
+  if (!underlyingPaints) FillRectC(dc, dirty, g_pal.strip);
   g_paintDirty = dirty;
   bool underlying = active && active->kind != TabKind::Web &&
                     RectsIntersect(dirty, content);
@@ -10736,9 +10786,9 @@ void NativeDispatch(const Json& msg) {
     }
     LayoutControls();
     InvalidateMain();
-    // Prima solo aree animazione: in Impostazioni lo stato updater
-    // cambiava ma non veniva mai ridisegnato (sembrava non trovare
-    // la nuova versione). Ora repaint overlay completo.
+    // Repaint pulito (3.5.11): stato updater e label pulsante
+    // cambiano insieme; invalida tutta l'area Impostazioni/content
+    // e ridisegna subito, niente testo vecchio sovrapposto.
     InvalidateOverlay();
     if (g_overlay) UpdateWindow(g_overlay);
   } else if (type == "lists-updated") {
@@ -11085,7 +11135,17 @@ void NativeOnTimer(UINT_PTR id) {
       if (g_hoverOverlay) InvalidateOverlayRect(hr);
       else InvalidateMainRect(hr);
     }
-    InvalidateMain();
+    // Chrome solo se si muove lei (3.5.12): menu/pannelli/hover hanno
+    // invalidazioni mirate; prima repaint chrome intera a ogni tick.
+    bool tabMoving = false;
+    for (auto& t : g_uiTabs)
+      if (t.closing || std::fabs(t.animW - t.targetW) > 0.5)
+        tabMoving = true;
+    UiTab* activeTab = ActiveTab();
+    bool popActive = now < g_starPopUntil || now < g_shieldPopUntil;
+    if (fbperf::ChromeAnimRepaint(
+            tabMoving, activeTab && activeTab->loading, popActive))
+      InvalidateMain();
     EnsureAnimTimer();
   }
 }
