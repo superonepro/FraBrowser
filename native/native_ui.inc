@@ -1110,6 +1110,7 @@ Json SettingsJson() {
   s.Set("blockThirdPartyCookies",
         Json::MakeBool(g_settings.blockThirdPartyCookies));
   s.Set("memorySaver", Json::MakeBool(g_settings.memorySaver));
+  s.Set("prewarmEngine", Json::MakeBool(g_settings.prewarmEngine));
   s.Set("hardwareAcceleration",
         Json::MakeBool(g_settings.hardwareAcceleration));
   s.Set("lightMode", Json::MakeBool(g_settings.lightMode));
@@ -4006,6 +4007,7 @@ std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   y += S(16);
   add("card-performance", 44, true);
   add("memory", 84);
+  add("prewarm", 88);
   add("light", 88);
   add("hwaccel", 76);
   if (g_restartNeeded) add("restart", 64);
@@ -5678,6 +5680,11 @@ void PaintSettings(HDC dc, RECT content) {
       PaintSwitchRow(dc, r, L"Risparmio memoria",
                      L"Target memoria basso anche sulla scheda attiva; inattive sospese e scartate dopo 5 minuti",
                      g_settings.memorySaver, "set-memory");
+    } else if (id == "prewarm") {
+      sep(r);
+      PaintSwitchRow(dc, r, L"Precarica motore",
+                     L"Avvia WebView2 in background poco dopo l'apertura (e quando tocchi la ricerca): prima pagina molto piu rapida, ma a Nuova scheda ferma usa decine di MB di RAM in piu",
+                     g_settings.prewarmEngine, "set-prewarm");
     } else if (id == "light") {
       sep(r);
       PaintSwitchRow(dc, r, L"Modalità leggera",
@@ -9224,6 +9231,10 @@ void HandleHit(const Hit& hit, bool overlay) {
     g_settings.memorySaver = !g_settings.memorySaver;
     ApplySettingsChange(false);
     if (g_settings.memorySaver) DiscardInactiveTabs();
+  } else if (id == "set-prewarm") {
+    g_settings.prewarmEngine = !g_settings.prewarmEngine;
+    ApplySettingsChange(false);
+    if (g_settings.prewarmEngine) PrewarmEnvironment("attivato in Impostazioni");
   } else if (id == "set-light") {
     g_settings.lightMode = !g_settings.lightMode;
     g_restartNeeded = true;
@@ -9978,6 +9989,7 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
   }
   if (msg == WM_SETFOCUS) {
     g_focusedEdit = hwnd;
+    if (id == 1 || id == 2) PrewarmEnvironment("focus ricerca/indirizzi");
     if (id == 1) {
       g_addressFocused = true;
       RefreshAddressEdit();
@@ -10590,6 +10602,7 @@ void NativeOpenExternalUrl(const std::string& url) {
   ClosePanels();
   CreateUiTab(target, false, true);
 }
+bool NativeIsProfileLocked() { return nativeui::g_profileLocked; }
 void NativeStartBrowser() {
   using namespace nativeui;
   g_started = true;

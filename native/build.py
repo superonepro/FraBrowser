@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.5 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.6 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.5 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.6 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,23 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.6: prima pagina molto piu rapida (prewarm WebView2).
+- Il motore WebView2 si precarica in background circa 1,2 s dopo
+  l'apertura, oppure appena tocchi barra indirizzi/ricerca: la prima
+  navigazione non aspetta piu lo spawn del processo motore.
+  Solo environment, nessun renderer/pagina nascosta.
+- Tradeoff RAM onesto: a Nuova scheda ferma il processo motore resta
+  vivo e usa decine di MB in piu rispetto alla sola UI nativa
+  (~5 MB). Disattivabile in Impostazioni > Prestazioni > Precarica
+  motore per tornare al lazy totale.
+- Avvio UI piu leggero: collegamenti/registrazione predefinito in
+  background dopo la finestra, liste Shields dopo il prewarm,
+  controllo aggiornamenti a 20 s, log con handle persistente e
+  timestamp al millisecondo.
+- Cache disco piu capiente (leggera 64 MB, normale 128 MB) e niente
+  scarto aggressivo cache: siti gia visitati ripartono dalla cache.
+- Log Perf con durate vere: environment richiesta->pronto,
+  controller, navigazione completata.
 Novita 3.5.5: report bug dalla homepage.
 - Pulsante Segnala bug in basso a sinistra nella Nuova scheda:
   pannello tipo/titolo/descrizione, versione FraBrowser/Windows/

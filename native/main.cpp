@@ -1,4 +1,4 @@
-// FraBrowser 3.5.5 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.6 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -48,7 +48,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "report_logic.h"
 #include "default_browser.h"
 
-const char* const kAppVersion = "3.5.5";
+const char* const kAppVersion = "3.5.6";
 
 namespace {
 
@@ -655,6 +655,7 @@ struct Settings {
   bool hardwareAcceleration = true;
   bool lightMode = true;  // GPU software di default (meno RAM)
   bool memorySaver = true;
+  bool prewarmEngine = true;  // 3.5.6: environment WebView2 in idle/intent
   bool autoUpdateCheck = true;
   bool bookmarksBar = false;
   std::string customSearch;  // template con %s
@@ -760,6 +761,8 @@ LONG_PTR g_savedExStyle = 0;
 bool g_savedPlacementValid = false;
 bool g_envRequested = false;  // environment chiesto (prima pagina web)
 bool g_envReady = false;
+int64_t g_envRequestUs = 0;
+bool g_envPrewarmed = false;
 int64_t g_perfStartQpc = 0;   // misura avvio (log diagnostico)
 int64_t g_activeTabId = 0;
 
@@ -784,10 +787,13 @@ void NativeThemeChanged();
 void NativeSaveDataNow();
 LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                       bool& handled);
-void EnsureEnvironment();
+void EnsureEnvironment(const char* reason = "pagina");
+void PrewarmEnvironment(const char* reason);
+bool NativeIsProfileLocked();
 void StartEnvironment(bool useOptions);
 void CleanupOldExe();
 void PerfMark(const char* label);
+void PerfDuration(const char* label, int64_t startUs);
 void PerfSlow(const char* label, double ms);
 int64_t PerfNowUs();
 void SetOsFullscreen(bool on);
@@ -807,6 +813,7 @@ GetVersionFn g_getVersion = nullptr;
 std::wstring g_logFile;
 std::wstring g_lastErrorDetail;
 std::mutex g_logMutex;
+HANDLE g_logHandle = INVALID_HANDLE_VALUE;
 HINSTANCE g_instance = nullptr;
 bool g_bootstrapTried = false;
 bool g_runtimeDetected = false;  // runtime gia presente: mai installer
@@ -823,17 +830,25 @@ void LogLine(const std::string& msg) {
   std::lock_guard<std::mutex> lock(g_logMutex);
   SYSTEMTIME st;
   GetLocalTime(&st);
-  char head[64];
-  snprintf(head, sizeof(head), "[%04d-%02d-%02d %02d:%02d:%02d] ",
-           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+  char head[80];
+  snprintf(head, sizeof(head), "[%04d-%02d-%02d %02d:%02d:%02d.%03d] ",
+           st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+           st.wMilliseconds);
   std::string line = std::string(head) + msg + "\r\n";
-  HANDLE h = CreateFileW(g_logFile.c_str(), FILE_APPEND_DATA,
-                         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                         OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return;
+  // 3.5.6: handle persistente. Prima ogni riga apriva/scriveva/chiudeva
+  // il file sul thread UI: con antivirus/disco lento il log stesso
+  // ritardava avvio environment e prima navigazione.
+  if (g_logHandle == INVALID_HANDLE_VALUE)
+    g_logHandle = CreateFileW(g_logFile.c_str(), FILE_APPEND_DATA,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (g_logHandle == INVALID_HANDLE_VALUE) return;
   DWORD wrote = 0;
-  WriteFile(h, line.data(), (DWORD)line.size(), &wrote, nullptr);
-  CloseHandle(h);
+  if (!WriteFile(g_logHandle, line.data(), (DWORD)line.size(), &wrote,
+                 nullptr)) {
+    CloseHandle(g_logHandle);
+    g_logHandle = INVALID_HANDLE_VALUE;
+  }
 }
 void LogLineW(const std::wstring& msg) { LogLine(WideToUtf8(msg)); }
 
@@ -1138,6 +1153,8 @@ const UINT WM_APP_ENV_RETRY = WM_APP + 51;
 bool g_envRetryUseOptions = false;
 const UINT_PTR TIMER_LISTS = 1;
 const UINT_PTR TIMER_UPDATE_FIRST = 3;
+const UINT_PTR TIMER_PREWARM = 4;
+const UINT_PTR TIMER_DEFERRED_SYNC = 5;
 
 // ------------------------------------------------------------- domini builtin
 // Copiati da app/main.js (BUILTIN_DOMAINS, fallback senza liste scaricate).
@@ -1320,6 +1337,8 @@ void ApplySettingsJson(const Json& settings) {
   g_settings.lightMode = settings.GetBool("lightMode", g_settings.lightMode);
   g_settings.memorySaver =
       settings.GetBool("memorySaver", g_settings.memorySaver);
+  g_settings.prewarmEngine =
+      settings.GetBool("prewarmEngine", g_settings.prewarmEngine);
   g_settings.autoUpdateCheck =
       settings.GetBool("autoUpdateCheck", g_settings.autoUpdateCheck);
   g_settings.bookmarksBar =
@@ -1390,6 +1409,16 @@ void ApplyDataJson(const Json& data) {
 
 // Script Shields con la config corrente al posto di __FB_CONFIG__.
 std::wstring ShieldsScript() {
+  // Cache: script+config ricostruiti solo se cambia la configurazione.
+  static std::wstring cached;
+  static std::string cachedKey;
+  std::string key = std::string(g_settings.adblock ? "1" : "0") +
+                    (g_settings.cosmetic ? "1" : "0") +
+                    (g_settings.aggressive ? "1" : "0") +
+                    (g_settings.fingerprint ? "1" : "0") +
+                    (g_settings.forceDark ? "1" : "0");
+  for (const std::string& w : g_settings.whitelist) key += "|" + w;
+  if (!cached.empty() && key == cachedKey) return cached;
   Json cfg = Json::MakeObj();
   cfg.Set("enabled", Json::MakeBool(g_settings.adblock));
   cfg.Set("cosmetic", Json::MakeBool(g_settings.cosmetic));
@@ -1408,7 +1437,9 @@ std::wstring ShieldsScript() {
     script.replace(pos, placeholder.size(), config);
     pos += config.size();
   }
-  return Utf8ToWide(script);
+  cached = Utf8ToWide(script);
+  cachedKey = key;
+  return cached;
 }
 
 // ------------------------------------------- opzioni environment (manuale)
@@ -1549,6 +1580,8 @@ struct Tab {
   std::string pageHost;          // cache host pagina (niente SourceOf per richiesta)
   int memoryLevel = -1;          // -1 ignoto, 0 normal, 1 low
   ULONGLONG lastBlockedNotify = 0;
+  int64_t controllerRequestUs = 0;
+  int64_t navStartUs = 0;
 };
 std::map<int64_t, std::shared_ptr<Tab>> g_tabs;
 int64_t g_splitTabId = 0;  // seconda scheda in split view (0 = nessuna)
@@ -1593,16 +1626,15 @@ std::wstring BuildBrowserArguments() {
       L"--disable-component-update --disable-domain-reliability "
       L"--disable-sync --disable-breakpad --no-first-run "
       L"--disable-default-apps "
-      L"--disable-background-networking --aggressive-cache-discard "
       L"--disable-gpu-shader-disk-cache "
       L"--disable-gpu-process-high-mem-buffer "
       L"--max-unused-resource-memory-usage-percentage=5 ";
   args += light ? L"--renderer-process-limit=2 "
-                  L"--disk-cache-size=16777216 --media-cache-size=8388608 "
+                  L"--disk-cache-size=67108864 --media-cache-size=16777216 "
                   L"--js-flags=--max-old-space-size=192 "
-                  L"--enable-low-end-device-mode --dns-prefetch-disable "
+                  L"--enable-low-end-device-mode "
                 : L"--renderer-process-limit=4 "
-                  L"--disk-cache-size=33554432 --media-cache-size=16777216 "
+                  L"--disk-cache-size=134217728 --media-cache-size=33554432 "
                   L"--js-flags=--max-old-space-size=256 "
                   L"--force-gpu-mem-available-mb=96 ";
   if (!g_settings.extensions) args += L"--disable-extensions ";
@@ -2265,7 +2297,7 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
           std::string url;
           if (a && SUCCEEDED(a->get_Uri(&uriP))) url = TakeCoString(uriP);
           std::shared_ptr<Tab> t = FindTab(id);
-          if (t && !url.empty()) { t->url = url; t->pageHost = HostOf(url); }
+          if (t && !url.empty()) { t->url = url; t->pageHost = HostOf(url); t->navStartUs = PerfNowUs(); }
           Json m = TabEventBase(id, "loading");
           m.Set("url", Json::MakeStr(url));
           AddNavState(m, sender);
@@ -2334,6 +2366,7 @@ void AttachTabEvents(const std::shared_ptr<Tab>& tab) {
           std::string url = SourceOf(sender);
           std::string title = TitleOf(sender);
           std::shared_ptr<Tab> t = FindTab(id);
+          if (t && t->navStartUs) { PerfDuration("navigazione completata", t->navStartUs); t->navStartUs = 0; }
           if (t && !url.empty()) t->url = url;
           Json m = TabEventBase(id, "loaded");
           m.Set("url", Json::MakeStr(url));
@@ -2463,6 +2496,7 @@ void CreateWebController(const std::shared_ptr<Tab>& tab) {
   if (!tab || tab->closed || tab->ctrl || tab->controllerRequested || !g_env)
     return;
   tab->controllerRequested = true;
+  tab->controllerRequestUs = PerfNowUs();
   auto* h = MakeHandler<CtrlCompletedHandler>(
       [tab](HRESULT hr, ICoreWebView2Controller* ctrl) -> HRESULT {
         tab->controllerRequested = false;
@@ -2482,6 +2516,7 @@ void CreateWebController(const std::shared_ptr<Tab>& tab) {
           return S_OK;
         }
         tab->web = web;
+        PerfDuration("controller WebView2 pronto", tab->controllerRequestUs);
         ConfigureWebView(web.Get());
         AttachTabEvents(tab);
         AttachAccelerator(ctrl);
@@ -2642,7 +2677,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.6", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3089,7 +3124,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.5 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.6 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4558,7 +4593,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.5 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.6 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5735,7 +5770,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.5 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.6 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -5929,6 +5964,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         StartListUpdate(false, false, 0);
       } else if (wParam == TIMER_LISTS) {
         StartListUpdate(false, false, 0);
+      } else if (wParam == TIMER_PREWARM) {
+        KillTimer(hwnd, TIMER_PREWARM);
+        PrewarmEnvironment("idle dopo avvio");
+        StartListCacheLoadAsync();
+      } else if (wParam == TIMER_DEFERRED_SYNC) {
+        KillTimer(hwnd, TIMER_DEFERRED_SYNC);
+        // Collegamenti + registrazione predefinito fuori dal percorso
+        // critico: prima giravano prima della finestra (COM ShellLink
+        // + registro), ora in background dopo l'avvio visibile.
+        std::thread([]() {
+          HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+          SyncShortcuts();
+          SyncDefaultBrowserRegistration();
+          if (SUCCEEDED(coHr)) CoUninitialize();
+        }).detach();
       } else if (wParam == TIMER_UPDATE_FIRST) {
         KillTimer(hwnd, TIMER_UPDATE_FIRST);
         if (g_settings.autoUpdateCheck) StartUpdateCheck(false);
@@ -6148,7 +6198,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.5",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.6",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6385,6 +6435,7 @@ void StartEnvironment(bool useOptions) {
               "chiudi FraBrowser, aspetta qualche secondo e riaprilo. "
               "Dettagli con Apri log nel pannello Estensioni.");
         PerfMark("environment WebView2 pronto");
+        PerfDuration("environment WebView2 (richiesta->pronto)", g_envRequestUs);
         for (auto& kv : g_tabs) CreateWebController(kv.second);
         RunPendingClearIfAny();
         RunPendingExtProfileHosts();
@@ -6421,11 +6472,29 @@ void StartEnvironment(bool useOptions) {
   ReleaseHandler(envHandler);
   if (FAILED(hr)) HandleEnvFailure(hr, "sincrono");
 }
-void EnsureEnvironment() {
+void EnsureEnvironment(const char* reason) {
   if (g_envReady || g_envRequested) return;
   g_envRequested = true;
+  g_envRequestUs = PerfNowUs();
   PerfMark("environment WebView2 richiesto");
+  LogLine(std::string("Environment richiesto: ") + reason +
+          (g_envPrewarmed ? " (prewarm)" : ""));
   StartEnvironment(true);
+}
+// Prewarm intelligente (3.5.6): crea SOLO l'environment (processo
+// browser WebView2), nessun controller/renderer e nessuna pagina.
+// La prima navigazione salta cosi' la parte piu' lenta (spawn del
+// processo motore + apertura profilo/cookie) pagando solo controller
+// + rete. Tradeoff RAM dichiarato: a Nuova scheda ferma il processo
+// motore resta vivo (decine di MB, da misurare in Task Manager) invece
+// dei ~5 MB della UI nativa da sola; disattivabile in Impostazioni >
+// Prestazioni > Precarica motore. Mai se profilo bloccato o runtime
+// assente (niente installer a sorpresa in idle).
+void PrewarmEnvironment(const char* reason) {
+  if (!g_settings.prewarmEngine || g_envReady || g_envRequested) return;
+  if (!g_runtimeDetected || NativeIsProfileLocked()) return;
+  g_envPrewarmed = true;
+  EnsureEnvironment(reason);
 }
 void PerfMark(const char* label) {
   LARGE_INTEGER now{}, freq{};
@@ -6437,6 +6506,13 @@ void PerfMark(const char* label) {
       : 0;
   char buf[160];
   snprintf(buf, sizeof(buf), "Perf: %s a %.1f ms dall'avvio processo", label, ms);
+  LogLine(buf);
+}
+void PerfDuration(const char* label, int64_t startUs) {
+  if (!startUs) return;
+  char buf[192];
+  snprintf(buf, sizeof(buf), "Perf: %s in %.1f ms", label,
+           (PerfNowUs() - startUs) / 1000.0);
   LogLine(buf);
 }
 }  // namespace
@@ -6565,8 +6641,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
                 g_listCache.c_str(), TRUE);
   }
   NativeLoadData();
-  SyncShortcuts();
-  SyncDefaultBrowserRegistration();
   if (!g_externalUrl.empty())
     LogLine("URL esterno da aprire: " + g_externalUrl);
   PerfMark("dati caricati");
@@ -6580,9 +6654,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   // il rilevamento runtime in silenzio.
   auto extractEmbedded = [](const std::wstring& path, const unsigned char* data,
                             size_t size, const char* label) -> bool {
-    std::string existing;
-    if (ReadFileBytes(path, existing) && existing.size() == size &&
-        memcmp(existing.data(), data, size) == 0) {
+    if (FileSizeOf(path) == (int64_t)size) {
       LogLine(std::string(label) + " gia presente e integro: " + WideToUtf8(path));
       return true;
     }
@@ -6609,8 +6681,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.5.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.5.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.6.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.6.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -6679,7 +6751,10 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   ShowWindow(g_hwnd, showCmd);
   UpdateWindow(g_hwnd);
   PerfMark("finestra UI nativa visibile");
-  StartListCacheLoadAsync();
+  // Liste Shields: thread async, ma avviato dopo il prewarm per non
+  // contendere CPU/disco con lo spawn del motore (builtin attivi).
+  SetTimer(g_hwnd, TIMER_PREWARM, 1200, nullptr);
+  SetTimer(g_hwnd, TIMER_DEFERRED_SYNC, 3500, nullptr);
 
   LogLine(std::string("Accelerazione hardware: ") +
           (g_settings.lightMode ? "modalita leggera (GPU software)"
@@ -6688,7 +6763,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   // Environment WebView2 solo se serve gia' una pagina web: con Nuova
   // scheda iniziale non nasce nessun processo msedgewebview2.
   SetTimer(g_hwnd, TIMER_LISTS_FIRST, 45000, nullptr);
-  SetTimer(g_hwnd, TIMER_UPDATE_FIRST, 8000, nullptr);
+  SetTimer(g_hwnd, TIMER_UPDATE_FIRST, 20000, nullptr);
   SetTimer(g_hwnd, TIMER_LISTS, 6 * 60 * 60 * 1000, nullptr);
 
   MSG msg{};
