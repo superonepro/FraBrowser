@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.6 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.7 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -69,7 +69,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.6 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.7 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +78,15 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.7: opzioni sito stile Chrome.
+- Pulsante tune/lucchetto a sinistra nella barra indirizzi: pannello
+  con connessione HTTPS/HTTP, cookie reali del sito (conteggio ed
+  eliminazione con conferma, solo quel sito), permessi Fotocamera,
+  Microfono, Notifiche e Posizione (Chiedi/Consenti/Blocca) salvati
+  per origine nel profilo WebView2, Shields per il sito e accesso
+  alle impostazioni privacy.
+- Permessi via ICoreWebView2Profile4 se il runtime li supporta;
+  altrimenti il pannello lo dichiara e resta il prompt del sito.
 Novita 3.5.6: prima pagina molto piu rapida (prewarm WebView2).
 - Il motore WebView2 si precarica in background circa 1,2 s dopo
   l'apertura, oppure appena tocchi barra indirizzi/ricerca: la prima

@@ -1,4 +1,4 @@
-// FraBrowser 3.5.6 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.7 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -48,7 +48,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "report_logic.h"
 #include "default_browser.h"
 
-const char* const kAppVersion = "3.5.6";
+const char* const kAppVersion = "3.5.7";
 
 namespace {
 
@@ -214,6 +214,11 @@ FB_HANDLER(ExtensionAddHandler, ICoreWebView2ProfileAddBrowserExtensionCompleted
            HRESULT, ICoreWebView2BrowserExtension*);
 FB_HANDLER(ExtensionListHandler, ICoreWebView2ProfileGetBrowserExtensionsCompletedHandler,
            HRESULT, ICoreWebView2BrowserExtensionList*);
+FB_HANDLER(GetCookiesHandler, ICoreWebView2GetCookiesCompletedHandler,
+           HRESULT, ICoreWebView2CookieList*);
+FB_HANDLER(GetPermissionsHandler,
+           ICoreWebView2GetNonDefaultPermissionSettingsCompletedHandler,
+           HRESULT, ICoreWebView2PermissionSettingCollectionView*);
 #undef FB_HANDLER
 #define FB_HANDLER1(Name, Iface) \
   struct Name : HandlerBase<Iface, &IID_##Iface> { \
@@ -226,6 +231,8 @@ FB_HANDLER1(CapturePreviewHandler, ICoreWebView2CapturePreviewCompletedHandler);
 FB_HANDLER1(FindStartHandler, ICoreWebView2FindStartCompletedHandler);
 FB_HANDLER1(ExtensionEnableHandler, ICoreWebView2BrowserExtensionEnableCompletedHandler);
 FB_HANDLER1(ExtensionRemoveHandler, ICoreWebView2BrowserExtensionRemoveCompletedHandler);
+FB_HANDLER1(SetPermissionHandler,
+            ICoreWebView2SetPermissionStateCompletedHandler);
 #undef FB_HANDLER1
 
 struct ClearDataHandler
@@ -1735,6 +1742,242 @@ Json TabEventBase(int64_t id, const char* event) {
   return m;
 }
 
+// ------------------------------------------------------- opzioni sito (3.5.7)
+// Pulsante tune/lucchetto stile Chrome: connessione, cookie del sito e
+// permessi persistenti per origine via ICoreWebView2Profile4. Nessun
+// handler PermissionRequested: senza handler WebView2 mostra il suo
+// prompt di default e onora lo stato salvato nel profilo.
+std::string OriginOfUrl(const std::string& url) {
+  size_t scheme = url.find("://");
+  if (scheme == std::string::npos) return std::string();
+  std::string proto = ToLower(url.substr(0, scheme));
+  if (proto != "http" && proto != "https") return std::string();
+  size_t begin = scheme + 3;
+  size_t end = url.find_first_of("/?#", begin);
+  std::string auth = url.substr(begin, end == std::string::npos
+                                           ? std::string::npos
+                                           : end - begin);
+  size_t at = auth.rfind('@');
+  if (at != std::string::npos) auth = auth.substr(at + 1);
+  if (auth.empty()) return std::string();
+  return proto + "://" + ToLower(auth);
+}
+const char* SitePermissionName(COREWEBVIEW2_PERMISSION_KIND kind) {
+  switch (kind) {
+    case COREWEBVIEW2_PERMISSION_KIND_CAMERA: return "camera";
+    case COREWEBVIEW2_PERMISSION_KIND_MICROPHONE: return "microphone";
+    case COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS: return "notifications";
+    case COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION: return "geolocation";
+    default: return nullptr;
+  }
+}
+bool SitePermissionKind(const std::string& name,
+                        COREWEBVIEW2_PERMISSION_KIND& kind) {
+  if (name == "camera") kind = COREWEBVIEW2_PERMISSION_KIND_CAMERA;
+  else if (name == "microphone") kind = COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
+  else if (name == "notifications") kind = COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS;
+  else if (name == "geolocation") kind = COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION;
+  else return false;
+  return true;
+}
+ComPtr<ICoreWebView2Profile4> SiteProfile4(ICoreWebView2* web) {
+  ComPtr<ICoreWebView2_13> web13 =
+      web ? QueryTo<ICoreWebView2_13>(web, IID_ICoreWebView2_13)
+          : ComPtr<ICoreWebView2_13>();
+  ComPtr<ICoreWebView2Profile> profile;
+  if (web13) web13->get_Profile(profile.Out());
+  return profile ? QueryTo<ICoreWebView2Profile4>(
+                       profile.Get(), IID_ICoreWebView2Profile4)
+                 : ComPtr<ICoreWebView2Profile4>();
+}
+ComPtr<ICoreWebView2CookieManager> SiteCookieManager(ICoreWebView2* web) {
+  ComPtr<ICoreWebView2_2> web2 =
+      web ? QueryTo<ICoreWebView2_2>(web, IID_ICoreWebView2_2)
+          : ComPtr<ICoreWebView2_2>();
+  ComPtr<ICoreWebView2CookieManager> manager;
+  if (web2) web2->get_CookieManager(manager.Out());
+  return manager;
+}
+struct SiteInfoRequest {
+  int64_t tabId = 0;
+  std::string url;
+  std::string origin;
+  int pending = 0;
+  int cookieCount = -1;
+  bool permissionsSupported = false;
+  std::map<std::string, int> permissions;
+  std::string error;
+};
+void FinishSiteInfoPart(const std::shared_ptr<SiteInfoRequest>& req) {
+  if (--req->pending > 0) return;
+  Json m = Json::MakeObj();
+  m.Set("type", Json::MakeStr("site-info"));
+  m.Set("id", Json::MakeNum((double)req->tabId));
+  m.Set("url", Json::MakeStr(req->url));
+  m.Set("origin", Json::MakeStr(req->origin));
+  m.Set("cookieCount", Json::MakeNum((double)req->cookieCount));
+  m.Set("permissionsSupported", Json::MakeBool(req->permissionsSupported));
+  Json perms = Json::MakeObj();
+  for (const auto& kv : req->permissions)
+    perms.Set(kv.first, Json::MakeNum((double)kv.second));
+  m.Set("permissions", std::move(perms));
+  if (!req->error.empty()) m.Set("error", Json::MakeStr(req->error));
+  SendToUi(m);
+}
+void RequestSiteInfo(int64_t tabId) {
+  auto tab = FindTab(tabId);
+  auto req = std::make_shared<SiteInfoRequest>();
+  req->tabId = tabId;
+  req->url = tab && tab->web ? SourceOf(tab->web.Get())
+                             : tab ? tab->url : std::string();
+  req->origin = OriginOfUrl(req->url);
+  if (!tab || !tab->web || req->origin.empty()) {
+    req->pending = 1;
+    if (req->origin.empty()) req->error = "internal";
+    FinishSiteInfoPart(req);
+    return;
+  }
+  // Cookie per URL corrente (conteggio reale, valori mai esposti alla UI).
+  if (auto manager = SiteCookieManager(tab->web.Get())) {
+    ++req->pending;
+    auto* h = MakeHandler<GetCookiesHandler>(
+        [req](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+          if (SUCCEEDED(hr) && list) {
+            UINT32 count = 0;
+            if (SUCCEEDED(list->get_Count(&count)))
+              req->cookieCount = (int)count;
+          }
+          FinishSiteInfoPart(req);
+          return S_OK;
+        });
+    HRESULT hr = manager->GetCookies(Utf8ToWide(req->url).c_str(), h);
+    ReleaseHandler(h);
+    if (FAILED(hr)) FinishSiteInfoPart(req);
+  }
+  // Permessi non-default del profilo, filtrati sull'origine corrente.
+  if (auto profile4 = SiteProfile4(tab->web.Get())) {
+    req->permissionsSupported = true;
+    ++req->pending;
+    std::string origin = req->origin;
+    auto* h = MakeHandler<GetPermissionsHandler>(
+        [req, origin](HRESULT hr,
+                      ICoreWebView2PermissionSettingCollectionView* list)
+            -> HRESULT {
+          if (SUCCEEDED(hr) && list) {
+            UINT32 count = 0;
+            list->get_Count(&count);
+            for (UINT32 i = 0; i < count; ++i) {
+              ComPtr<ICoreWebView2PermissionSetting> setting;
+              if (FAILED(list->GetValueAtIndex(i, setting.Out())) || !setting)
+                continue;
+              COREWEBVIEW2_PERMISSION_KIND kind =
+                  COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+              COREWEBVIEW2_PERMISSION_STATE state =
+                  COREWEBVIEW2_PERMISSION_STATE_DEFAULT;
+              LPWSTR originP = nullptr;
+              setting->get_PermissionKind(&kind);
+              setting->get_PermissionState(&state);
+              std::string settingOrigin;
+              if (SUCCEEDED(setting->get_PermissionOrigin(&originP)))
+                settingOrigin = TakeCoString(originP);
+              while (!settingOrigin.empty() && settingOrigin.back() == '/')
+                settingOrigin.pop_back();
+              const char* name = SitePermissionName(kind);
+              if (name && ToLower(settingOrigin) == origin)
+                req->permissions[name] = (int)state;
+            }
+          }
+          FinishSiteInfoPart(req);
+          return S_OK;
+        });
+    HRESULT hr = profile4->GetNonDefaultPermissionSettings(h);
+    ReleaseHandler(h);
+    if (FAILED(hr)) FinishSiteInfoPart(req);
+  }
+  if (req->pending == 0) {
+    req->pending = 1;
+    req->error = "unsupported";
+    FinishSiteInfoPart(req);
+  }
+}
+void SendSiteToast(const std::string& title, const std::string& body) {
+  Json m = Json::MakeObj();
+  m.Set("type", Json::MakeStr("toast"));
+  m.Set("title", Json::MakeStr(title));
+  m.Set("body", Json::MakeStr(body));
+  SendToUi(m);
+}
+void SetSitePermission(int64_t tabId, const std::string& name, int state) {
+  auto tab = FindTab(tabId);
+  COREWEBVIEW2_PERMISSION_KIND kind;
+  std::string url = tab && tab->web ? SourceOf(tab->web.Get()) : std::string();
+  std::string origin = OriginOfUrl(url);
+  auto profile4 = tab && tab->web ? SiteProfile4(tab->web.Get())
+                                  : ComPtr<ICoreWebView2Profile4>();
+  if (!profile4 || origin.empty() || !SitePermissionKind(name, kind) ||
+      state < 0 || state > 2) {
+    SendSiteToast("Opzioni sito",
+                  "Permessi non disponibili per questa pagina o runtime.");
+    RequestSiteInfo(tabId);
+    return;
+  }
+  auto* h = MakeHandler<SetPermissionHandler>(
+      [tabId](HRESULT hr) -> HRESULT {
+        if (FAILED(hr))
+          SendSiteToast("Opzioni sito",
+                        "WebView2 non ha salvato il permesso.");
+        RequestSiteInfo(tabId);
+        return S_OK;
+      });
+  HRESULT hr = profile4->SetPermissionState(
+      kind, Utf8ToWide(origin).c_str(),
+      (COREWEBVIEW2_PERMISSION_STATE)state, h);
+  ReleaseHandler(h);
+  if (FAILED(hr)) {
+    SendSiteToast("Opzioni sito", "WebView2 non ha salvato il permesso.");
+    RequestSiteInfo(tabId);
+  }
+}
+void DeleteSiteCookies(int64_t tabId) {
+  auto tab = FindTab(tabId);
+  std::string url = tab && tab->web ? SourceOf(tab->web.Get()) : std::string();
+  auto manager = tab && tab->web ? SiteCookieManager(tab->web.Get())
+                                 : ComPtr<ICoreWebView2CookieManager>();
+  if (!manager || OriginOfUrl(url).empty()) {
+    SendSiteToast("Cookie del sito", "Cookie non disponibili qui.");
+    RequestSiteInfo(tabId);
+    return;
+  }
+  auto* h = MakeHandler<GetCookiesHandler>(
+      [tabId, manager](HRESULT hr, ICoreWebView2CookieList* list) -> HRESULT {
+        int deleted = 0;
+        if (SUCCEEDED(hr) && list) {
+          UINT32 count = 0;
+          list->get_Count(&count);
+          for (UINT32 i = 0; i < count; ++i) {
+            ComPtr<ICoreWebView2Cookie> cookie;
+            if (SUCCEEDED(list->GetValueAtIndex(i, cookie.Out())) && cookie &&
+                SUCCEEDED(manager->DeleteCookie(cookie.Get())))
+              ++deleted;
+          }
+        }
+        SendSiteToast(
+            "Cookie del sito",
+            deleted ? "Eliminati " + std::to_string(deleted) +
+                          " cookie di questo sito. Potrebbe servirti "
+                          "accedere di nuovo."
+                    : "Nessun cookie da eliminare per questo sito.");
+        RequestSiteInfo(tabId);
+        return S_OK;
+      });
+  HRESULT hr = manager->GetCookies(Utf8ToWide(url).c_str(), h);
+  ReleaseHandler(h);
+  if (FAILED(hr)) {
+    SendSiteToast("Cookie del sito", "Eliminazione non riuscita.");
+    RequestSiteInfo(tabId);
+  }
+}
+
 // -------------------------------------------------------------------- layout
 double g_dpiScaleCache = 0;
 double DpiScale() {
@@ -2677,7 +2920,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.6", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.7", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3124,7 +3367,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.6 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.7 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -4593,7 +4836,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.6 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.7 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5770,7 +6013,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.6 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.7 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6198,7 +6441,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.6",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.7",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -6681,8 +6924,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.6.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.6.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.7.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.7.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

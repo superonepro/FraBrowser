@@ -23,7 +23,7 @@ constexpr UINT_PTR TIMER_CLOCK = 103;
 constexpr UINT_PTR TIMER_TOOLTIP = 104;
 
 enum class TabKind { NewTab, Web, Settings };
-enum class PanelKind { None, Shields, History, Bookmarks, Downloads, Extensions, Profiles };
+enum class PanelKind { None, Shields, History, Bookmarks, Downloads, Extensions, Profiles, Site };
 
 struct UiTab {
   int64_t id = 0;
@@ -227,6 +227,17 @@ bool g_settingsFastPaint = false;  // Impostazioni: niente ombre GDI+
 HDWP g_deferPos = nullptr;         // batch SetWindowPos controlli
 int g_panelScroll = 0;
 int g_panelContentH = 0;
+// Opzioni sito (3.5.7): stato async da WebView2 per la scheda attiva.
+struct SiteInfoUi {
+  int64_t tabId = 0;
+  std::string url;
+  std::string origin;
+  int cookieCount = -1;
+  bool permissionsSupported = false;
+  bool loaded = false;
+  std::map<std::string, int> permissions;
+} g_siteInfo;
+bool g_siteCookieConfirm = false;
 bool g_dragScrollSettings = false;
 bool g_dragScrollPanel = false;
 int g_dragScrollStartY = 0;
@@ -946,6 +957,11 @@ bool OnlyLoadingSpinner() {
   return true;
 }
 RECT PanelRect();
+struct SitePanelGeom {
+  RECT connection{}, cookies{}, deleteCookies{}, permissions[4]{};
+  RECT shields{}, settings{};
+};
+SitePanelGeom SitePanelGeometry(RECT pr);
 RECT NewTabSearchRect();
 RECT MenuRect();
 RECT TabMenuRect();
@@ -2712,6 +2728,16 @@ void IconLock(HDC dc, RECT r, COLORREF c) {
   ArcC(dc, RECT{cx - S(4), cy - S(8), cx + S(4), cy + S(2)}, 180, 180, c, 2);
   RoundRectC(dc, RECT{cx - S(6), cy - S(3), cx + S(6), cy + S(7)}, S(3), c);
 }
+void IconTune(HDC dc, RECT r, COLORREF c) {
+  int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+  const int ys[3] = {cy - S(6), cy, cy + S(6)};
+  const int knob[3] = {cx + S(3), cx - S(4), cx + S(2)};
+  for (int i = 0; i < 3; ++i) {
+    LineC(dc, cx - S(8), ys[i], cx + S(8), ys[i], c, 2);
+    CircleC(dc, RECT{knob[i] - S(3), ys[i] - S(3), knob[i] + S(3),
+                     ys[i] + S(3)}, c);
+  }
+}
 void IconStar(HDC dc, RECT r, COLORREF c, bool filled, double scale = 1) {
   int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
   double rad = S(9) * scale;
@@ -3279,6 +3305,35 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
         }
         return false;
       }
+      if (g_panel == PanelKind::Site) {
+        SitePanelGeom g = SitePanelGeometry(pr);
+        if (RectContains(g.deleteCookies, p)) {
+          out = {g.deleteCookies, "site-delete-cookies", 0, nullptr};
+          return true;
+        }
+        for (int i = 0; i < 4; ++i) {
+          RECT row = g.permissions[i];
+          int segW = S(56);
+          int segLeft = row.right - S(16) - segW * 3;
+          for (int state = 0; state < 3; ++state) {
+            RECT seg{segLeft + state * segW, row.top + S(9),
+                     segLeft + (state + 1) * segW, row.bottom - S(9)};
+            if (RectContains(seg, p)) {
+              out = {seg, "site-perm", i * 10 + state, nullptr};
+              return true;
+            }
+          }
+        }
+        if (RectContains(g.shields, p)) {
+          out = {g.shields, "site-shields", 0, nullptr};
+          return true;
+        }
+        if (RectContains(g.settings, p)) {
+          out = {g.settings, "site-settings", 0, nullptr};
+          return true;
+        }
+        return false;
+      }
       if (g_panel == PanelKind::Shields) {
         struct Row { int top; const char* id; };
         const Row rows[] = {{262,"sh-site"},{386,"sh-fingerprint"},
@@ -3615,8 +3670,8 @@ ToolbarGeom GetToolbarGeom() {
   int omniRight = c.right - rightButtons - S(6);
   g.omni = RECT{omniLeft, TabStripH() + S(6), std::max(omniLeft + S(80), omniRight),
                 TabStripH() + S(36)};
-  g.lock = RECT{g.omni.left + S(9), g.omni.top + S(7),
-                g.omni.left + S(26), g.omni.bottom - S(7)};
+  g.lock = RECT{g.omni.left + S(3), g.omni.top + S(2),
+                g.omni.left + S(31), g.omni.bottom - S(2)};
   g.star = RECT{g.omni.right - S(34), g.omni.top + S(3),
                 g.omni.right - S(7), g.omni.bottom - S(3)};
   x = c.right - rightButtons;
@@ -3663,7 +3718,7 @@ void EnsureMainHits() {
   }
   mix(ntb.left); mix(ntb.right); mix(g_activeUiId);
   mix((int64_t)g_bookmarks.size());
-  mix(tg.star.left); mix(tg.shield.left); mix(tg.history.left);
+  mix(tg.lock.left); mix(tg.star.left); mix(tg.shield.left); mix(tg.history.left);
   mix(tg.bookmarks.left); mix(tg.downloads.left); mix(tg.profile.left);
   mix(tg.menu.left);
   mix(tg.menu.right); mix(g_settings.bookmarksBar ? 1 : 0);
@@ -3701,6 +3756,8 @@ void EnsureMainHits() {
     for (auto& b : g_bookmarks)
       if (b.url == active->url) isBm = true;
   g_mainHits.push_back({tg.omni, "focus-address", 0, nullptr});
+  g_mainHits.push_back({tg.lock, "site-options", 0,
+                        L"Opzioni sito: connessione, cookie e permessi"});
   g_mainHits.push_back({tg.star, "star", 0,
                         isBm ? L"Rimuovi dai preferiti (Ctrl+D)"
                              : L"Aggiungi ai preferiti (Ctrl+D)"});
@@ -3734,9 +3791,36 @@ void EnsureMainHits() {
 }
 RECT PanelRect() {
   RECT content = ContentRectClient();
+  if (g_panelShown == PanelKind::Site || g_panel == PanelKind::Site) {
+    // Dropdown stile Chrome sotto l'omnibox, non pannello laterale.
+    ToolbarGeom tg = GetToolbarGeom();
+    int w = std::min(S(380), (int)(content.right - content.left - S(16)));
+    int h = std::min(S(548), (int)(content.bottom - content.top - S(12)));
+    int left = std::max((int)content.left + S(8),
+                        std::min((int)tg.omni.left,
+                                 (int)content.right - w - S(8)));
+    int top = content.top + S(4);
+    return RECT{left, top, left + w, top + h};
+  }
   int w = std::min(S(360), (int)(content.right - content.left));
   return RECT{content.right - w, content.top, content.right,
               content.bottom};
+}
+SitePanelGeom SitePanelGeometry(RECT pr) {
+  SitePanelGeom g;
+  int y = pr.top + S(64);
+  g.connection = RECT{pr.left, y, pr.right, y + S(54)}; y += S(54);
+  g.cookies = RECT{pr.left, y, pr.right, y + S(54)};
+  g.deleteCookies = RECT{pr.right - S(112), y + S(10), pr.right - S(16),
+                         y + S(44)};
+  y += S(54) + S(28);
+  for (int i = 0; i < 4; ++i) {
+    g.permissions[i] = RECT{pr.left, y, pr.right, y + S(48)};
+    y += S(48);
+  }
+  g.shields = RECT{pr.left, y, pr.right, y + S(54)}; y += S(54);
+  g.settings = RECT{pr.left, y, pr.right, y + S(48)};
+  return g;
 }
 RECT MenuRect() {
   RECT c = ClientRect(g_hwnd);
@@ -4755,9 +4839,15 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   RoundRectC(dc, tg.omni, S(15),
              g_addressFocused ? g_pal.pillFocus : g_pal.pill,
              g_addressFocused && g_pal.light ? g_pal.border : CLR_INVALID, 1);
+  if (HitHovered("site-options") || g_panel == PanelKind::Site)
+    CircleC(dc, tg.lock, g_pal.hover);
   if (active && active->kind == TabKind::Web &&
-      StartsWith(active->url, "https://"))
-    IconLock(dc, tg.lock, g_pal.muted);
+      StartsWith(active->url, "http://"))
+    IconLock(dc, tg.lock, RGB(0xd9, 0x30, 0x25));
+  else
+    IconTune(dc, tg.lock, g_pal.muted);
+  AddHit(g_mainHits, tg.lock, "site-options", 0,
+         L"Opzioni sito: connessione, cookie e permessi");
   bool isBm = false;
   if (active)
     for (auto& b : g_bookmarks)
@@ -6067,9 +6157,146 @@ void PaintProfilesPanel(HDC dc, RECT pr) {
                        pr.right - S(14), fy + S(88)},
               L"Tema", "profile-theme-settings");
 }
+
+void PaintSitePanel(HDC dc, RECT pr) {
+  UiTab* active = ActiveTab();
+  bool web = active && active->kind == TabKind::Web;
+  std::string url = web ? active->url : std::string();
+  std::string host = web ? HostOfUrl(url) : std::string();
+  bool https = StartsWith(url, "https://");
+  bool http = StartsWith(url, "http://");
+  SitePanelGeom g = SitePanelGeometry(pr);
+  SoftShadow(dc, pr, S(12), S(10), S(3), g_pal.light ? 42 : 80);
+  RoundRectC(dc, pr, S(12), g_pal.panel, g_pal.border, 1);
+  // Header: host + origine.
+  RECT icon{pr.left + S(16), pr.top + S(14), pr.left + S(52),
+            pr.top + S(50)};
+  RoundRectC(dc, icon, S(10), g_pal.hover);
+  if (http) IconLock(dc, icon, RGB(0xd9, 0x30, 0x25));
+  else IconTune(dc, icon, g_pal.text);
+  TextC(dc, host.empty() ? L"Pagina interna" : W(host),
+        RECT{icon.right + S(12), pr.top + S(12), pr.right - S(16),
+             pr.top + S(38)}, g_pal.text, 15, FW_SEMIBOLD);
+  std::wstring sub = !web ? L"Opzioni sito non disponibili qui"
+                     : g_siteInfo.loaded && !g_siteInfo.origin.empty()
+                         ? W(g_siteInfo.origin)
+                         : L"Caricamento opzioni sito...";
+  TextC(dc, sub,
+        RECT{icon.right + S(12), pr.top + S(38), pr.right - S(16),
+             pr.top + S(60)}, g_pal.muted, 12);
+  auto divider = [&](RECT r) {
+    LineC(dc, pr.left + S(16), r.top, pr.right - S(16), r.top,
+          g_pal.border, 1);
+  };
+  auto rowText = [&](RECT r, const std::wstring& label,
+                     const std::wstring& desc, int rightPad = 16) {
+    TextC(dc, label,
+          RECT{r.left + S(16), r.top + S(7), r.right - S(rightPad),
+               r.top + S(30)}, g_pal.text, 13, FW_MEDIUM);
+    TextC(dc, desc,
+          RECT{r.left + S(16), r.top + S(30), r.right - S(rightPad),
+               r.bottom - S(4)}, g_pal.muted, 12, FW_NORMAL,
+          DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+  };
+  divider(g.connection);
+  rowText(g.connection,
+          https ? L"Connessione sicura" : http ? L"Connessione non sicura"
+                                               : L"Connessione",
+          https ? L"HTTPS attivo per questo sito"
+                : http ? L"HTTP: i dati non sono cifrati"
+                       : L"Nessuna connessione web");
+  divider(g.cookies);
+  std::wstring cookieDesc = !web ? L"Nessun cookie di sito"
+      : !g_siteInfo.loaded ? L"Conteggio in corso..."
+      : g_siteInfo.cookieCount < 0 ? L"Conteggio non disponibile"
+      : std::to_wstring(g_siteInfo.cookieCount) +
+            L" cookie per questo sito";
+  rowText(g.cookies, L"Cookie", cookieDesc, 124);
+  PaintButton(dc, g.deleteCookies,
+              g_siteCookieConfirm ? L"Conferma" : L"Elimina",
+              "site-delete-cookies", false, g_siteCookieConfirm,
+              web && g_siteInfo.loaded && g_siteInfo.cookieCount > 0);
+  int permTitleY = g.cookies.bottom;
+  TextC(dc, L"Permessi",
+        RECT{pr.left + S(16), permTitleY + S(4), pr.right - S(16),
+             permTitleY + S(28)}, g_pal.muted, 12, FW_SEMIBOLD);
+  const wchar_t* labels[4] = {L"Fotocamera", L"Microfono",
+                              L"Notifiche", L"Posizione"};
+  const char* names[4] = {"camera", "microphone", "notifications",
+                          "geolocation"};
+  const wchar_t* states[3] = {L"Chiedi", L"Consenti", L"Blocca"};
+  for (int i = 0; i < 4; ++i) {
+    RECT row = g.permissions[i];
+    if (i) divider(row);
+    TextC(dc, labels[i],
+          RECT{row.left + S(16), row.top, row.right - S(192), row.bottom},
+          g_pal.text, 13);
+    int current = 0;
+    auto it = g_siteInfo.permissions.find(names[i]);
+    if (it != g_siteInfo.permissions.end()) current = it->second;
+    int segW = S(56);
+    int segLeft = row.right - S(16) - segW * 3;
+    RECT segBox{segLeft, row.top + S(9), row.right - S(16),
+                row.bottom - S(9)};
+    RoundRectC(dc, segBox, S(8), g_pal.hover, g_pal.border, 1);
+    for (int state = 0; state < 3; ++state) {
+      RECT seg{segLeft + state * segW, segBox.top,
+               segLeft + (state + 1) * segW, segBox.bottom};
+      bool selected = current == state;
+      bool enabled = web && g_siteInfo.loaded &&
+                     g_siteInfo.permissionsSupported;
+      if (selected)
+        RoundRectC(dc, seg, S(8), AccentColor());
+      else if (enabled && HitHovered("site-perm", i * 10 + state))
+        RoundRectC(dc, seg, S(8), g_pal.border);
+      TextC(dc, states[state], seg,
+            selected ? ContrastText(AccentColor())
+                     : enabled ? g_pal.text : g_pal.muted,
+            11, selected ? FW_SEMIBOLD : FW_NORMAL,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      AddHit(g_overlayHits, seg, "site-perm", i * 10 + state);
+    }
+  }
+  divider(g.shields);
+  bool siteOn = g_settings.adblock &&
+                !(host.size() && IsWhitelistedUi(host));
+  if (HitHovered("site-shields"))
+    FillRectC(dc, g.shields, g_pal.hover);
+  rowText(g.shields, L"Shields",
+          !g_settings.adblock ? L"Disattivato globalmente"
+          : siteOn ? L"Attivo per questo sito"
+                   : L"Disattivato per questo sito", 64);
+  IconShield(dc, RECT{g.shields.right - S(48), g.shields.top + S(14),
+                      g.shields.right - S(20), g.shields.bottom - S(14)},
+             siteOn ? AccentColor() : g_pal.muted);
+  AddHit(g_overlayHits, g.shields, "site-shields");
+  divider(g.settings);
+  if (HitHovered("site-settings"))
+    FillRectC(dc, g.settings, g_pal.hover);
+  TextC(dc, L"Impostazioni sito e privacy",
+        RECT{g.settings.left + S(16), g.settings.top,
+             g.settings.right - S(48), g.settings.bottom},
+        g_pal.text, 13);
+  TextC(dc, L"›",
+        RECT{g.settings.right - S(44), g.settings.top,
+             g.settings.right - S(16), g.settings.bottom},
+        g_pal.muted, 18, FW_NORMAL,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  AddHit(g_overlayHits, g.settings, "site-settings");
+  if (web && g_siteInfo.loaded && !g_siteInfo.permissionsSupported)
+    TextC(dc, L"Runtime WebView2 senza API permessi: usa il prompt del sito.",
+          RECT{pr.left + S(16), g.settings.bottom + S(6),
+               pr.right - S(16), pr.bottom - S(8)},
+          g_pal.muted, 11, FW_NORMAL,
+          DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
+}
 void PaintPanel(HDC dc) {
   if (g_panelShown == PanelKind::None || g_panelAnim <= 0.001) return;
   RECT pr = PanelRect();
+  if (g_panelShown == PanelKind::Site) {
+    PaintSitePanel(dc, pr);
+    return;
+  }
   // Ombra morbida a sinistra + pannello sollevato.
   for (int i = S(18); i >= S(2); i -= std::max(1, S(2))) {
     int a = (int)std::lround((g_pal.light ? 34 : 72) *
@@ -6949,11 +7176,17 @@ void NativeLayoutOverlay() {
     } else {
       if (g_panelAnim > 0.001) {
         RECT pr = PanelRect();
-        pr.left -= S(20);  // ombra pannello: fino a 18px a sinistra
-        // Reveal da destra: regione clip, niente banda strip sulla
-        // pagina web e niente ghosting (overlay opaco).
-        int w = pr.right - pr.left;
-        pr.left = pr.right - (int)std::lround(EaseOut(g_panelAnim) * w);
+        if (g_panelShown == PanelKind::Site) {
+          InflateRect(&pr, S(16), S(16));
+          int h = pr.bottom - pr.top;
+          pr.bottom = pr.top + (int)std::lround(EaseOut(g_panelAnim) * h);
+        } else {
+          pr.left -= S(20);  // ombra pannello: fino a 18px a sinistra
+          // Reveal da destra: regione clip, niente banda strip sulla
+          // pagina web e niente ghosting (overlay opaco).
+          int w = pr.right - pr.left;
+          pr.left = pr.right - (int)std::lround(EaseOut(g_panelAnim) * w);
+        }
         rects.push_back(pr);
       }
       if (g_menuAnim > 0.001) {
@@ -9149,6 +9382,51 @@ void HandleHit(const Hit& hit, bool overlay) {
   } else if (id == "star") {
     ToggleBookmark();
     RestoreWebFocus(true);
+  } else if (id == "site-options") {
+    SetMenu(false);
+    bool opening = g_panel != PanelKind::Site;
+    g_siteCookieConfirm = false;
+    SetPanel(PanelKind::Site);
+    if (opening && active) {
+      g_siteInfo = SiteInfoUi{};
+      g_siteInfo.tabId = active->id;
+      g_siteInfo.url = active->url;
+      if (active->kind == TabKind::Web) RequestSiteInfo(active->id);
+      else g_siteInfo.loaded = true;
+      InvalidatePanelArea();
+    }
+  } else if (id == "site-perm") {
+    const char* names[4] = {"camera", "microphone", "notifications",
+                            "geolocation"};
+    int idx = (int)(hit.data / 10), state = (int)(hit.data % 10);
+    if (active && idx >= 0 && idx < 4 && state >= 0 && state < 3 &&
+        g_siteInfo.loaded && g_siteInfo.permissionsSupported) {
+      g_siteInfo.permissions[names[idx]] = state;
+      g_siteCookieConfirm = false;
+      InvalidatePanelArea();
+      SetSitePermission(active->id, names[idx], state);
+    }
+  } else if (id == "site-delete-cookies") {
+    if (active && g_siteInfo.cookieCount > 0) {
+      if (!g_siteCookieConfirm) {
+        g_siteCookieConfirm = true;
+        InvalidatePanelArea();
+      } else {
+        g_siteCookieConfirm = false;
+        DeleteSiteCookies(active->id);
+      }
+    }
+  } else if (id == "site-shields") {
+    SetPanel(PanelKind::Shields);
+  } else if (id == "site-settings") {
+    ClosePanels();
+    OpenSettingsTab();
+    int totalH = 0;
+    const std::vector<SetItem>& items = BuildSettingsLayout(totalH);
+    if (const SetItem* item = FindSetItem(items, "card-privacy"))
+      ScrollSettingsTo(std::max(0, item->y - S(20)));
+    LayoutControls();
+    InvalidateSettings();
   } else if (id == "shield" || id == "menu-shields") {
     SetMenu(false);
     SetPanel(PanelKind::Shields);
@@ -10410,6 +10688,12 @@ void NativeDispatch(const Json& msg) {
         }
       }
     }
+    if (g_panelShown == PanelKind::Site && id == g_activeUiId &&
+        (event == "url" || event == "loaded" ||
+         event == "controller-ready")) {
+      g_siteCookieConfirm = false;
+      RequestSiteInfo(id);
+    }
     if (g_panelShown == PanelKind::Extensions &&
         (event == "url" || event == "loaded")) {
       LayoutControls();
@@ -10454,6 +10738,25 @@ void NativeDispatch(const Json& msg) {
     }
     LayoutControls();
     InvalidateOverlay();
+  } else if (type == "site-info") {
+    int64_t id = (int64_t)msg.GetNum("id", 0);
+    if (id == g_activeUiId) {
+      g_siteInfo.tabId = id;
+      g_siteInfo.url = msg.GetStr("url");
+      g_siteInfo.origin = msg.GetStr("origin");
+      g_siteInfo.cookieCount = (int)msg.GetNum("cookieCount", -1);
+      g_siteInfo.permissionsSupported =
+          msg.GetBool("permissionsSupported", false);
+      g_siteInfo.permissions.clear();
+      if (const Json* perms = msg.Find("permissions");
+          perms && perms->type == Json::Obj) {
+        for (const auto& kv : perms->obj)
+          if (kv.second.type == Json::Num)
+            g_siteInfo.permissions[kv.first] = (int)kv.second.num;
+      }
+      g_siteInfo.loaded = true;
+      if (g_panelShown == PanelKind::Site) InvalidatePanelArea();
+    }
   } else if (type == "shields-info") {
     if (g_panelShown == PanelKind::Shields)
       InvalidateOverlayRect(PanelRect());

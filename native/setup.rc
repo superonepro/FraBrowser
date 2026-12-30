@@ -2,8 +2,8 @@
 1 ICON "frabrowser.ico"
 1 24 "setup.manifest"
 1 VERSIONINFO
-FILEVERSION 3,5,6,0
-PRODUCTVERSION 3,5,6,0
+FILEVERSION 3,5,7,0
+PRODUCTVERSION 3,5,7,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Valerio"
             VALUE "FileDescription", "FraBrowser Setup"
-            VALUE "FileVersion", "3.5.6.0"
+            VALUE "FileVersion", "3.5.7.0"
             VALUE "InternalName", "FraBrowser-Setup"
             VALUE "LegalCopyright", "FraBrowser di Valerio"
             VALUE "OriginalFilename", "FraBrowser-Setup.exe"
             VALUE "ProductName", "FraBrowser"
-            VALUE "ProductVersion", "3.5.6.0"
+            VALUE "ProductVersion", "3.5.7.0"
         END
     END
     BLOCK "VarFileInfo"
