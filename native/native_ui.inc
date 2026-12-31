@@ -1,4 +1,4 @@
-// FraBrowser 4.1.4 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.1.5 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -348,7 +348,14 @@ std::wstring ControlText(HWND h) {
   return s;
 }
 void SetControlText(HWND h, const std::wstring& s) {
-  if (h && ControlText(h) != s) SetWindowTextW(h, s.c_str());
+  if (!h) return;
+  if (ControlText(h) != s) SetWindowTextW(h, s.c_str());
+  // 4.1.5: svuotare un EDIT con selezione attiva (Ctrl+L su URL,
+  // poi Nuova scheda) lasciava un range di selezione residuo:
+  // Windows dipingeva un grande rettangolo azzurro sopra il
+  // placeholder nostro ("Sear" + blocco blu). Testo vuoto =
+  // selezione sempre collassata a caret 0.
+  if (s.empty()) SendMessageW(h, EM_SETSEL, 0, 0);
 }
 bool RectContains(const RECT& r, POINT p) {
   return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
@@ -777,7 +784,7 @@ struct ExtPanelGeom {
 ExtPanelGeom ExtPanelGeometry(RECT pr) {
   ExtPanelGeom g;
   g.storeId = ActiveStoreId();
-  g.addFolder = RECT{pr.right - S(150), pr.top + S(12), pr.right - S(16),
+  g.addFolder = RECT{pr.right - S(196), pr.top + S(12), pr.right - S(62),
                      pr.top + S(48)};
   g.searchEdit = RECT{pr.left + S(16), pr.top + S(82), pr.right - S(116),
                       pr.top + S(118)};
@@ -1026,6 +1033,7 @@ RECT ToastPrimaryRect();
 RECT ToastSecondaryRect();
 RECT CustomizeRect();
 RECT ModalRect();
+RECT CloseButtonRect(RECT surface);
 RECT ModalFieldRect(int index);
 RECT ModalPrimaryRect();
 RECT ModalCancelRect();
@@ -3278,7 +3286,7 @@ const MenuEntry kMenuRight[] = {
     {"menu-about", L"Informazioni su FraBrowser", L""},
 };
 RECT MenuEntryRect(RECT mr, int col, int index, const MenuEntry* entries) {
-  int y = mr.top + S(8);
+  int y = mr.top + S(52);
   for (int i = 0; i < index; ++i)
     y += entries[i].id[0] ? DensityPx(32) : S(12);
   int colW = (mr.right - mr.left) / 2;
@@ -3301,6 +3309,10 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_modalOpen) {
     RECT mr = ModalRect();
     if (!RectContains(mr, p)) return false;
+    if (RectContains(CloseButtonRect(mr), p)) {
+      out = {CloseButtonRect(mr), "modal-close", 0, L"Chiudi"};
+      return true;
+    }
     RECT primary = ModalPrimaryRect();
     if (RectContains(primary, p)) {
       out = {primary, "modal-primary", 0, nullptr};
@@ -3399,6 +3411,10 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_toastAnim > 0.001) {
     RECT tr = ToastRect();
     if (RectContains(tr, p)) {
+      if (RectContains(CloseButtonRect(tr), p)) {
+        out = {CloseButtonRect(tr), "toast-close", 0, L"Chiudi"};
+        return true;
+      }
       if (RectContains(ToastPrimaryRect(), p)) {
         out = {ToastPrimaryRect(),
                g_toastIsUpdate ? "toast-open" : "toast-later", 0, nullptr};
@@ -3418,6 +3434,10 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_customizeAnim > 0.001) {
     RECT cr = CustomizeRect();
     if (RectContains(cr, p)) {
+      if (RectContains(CloseButtonRect(cr), p)) {
+        out = {CloseButtonRect(cr), "customize-close", 0, L"Chiudi"};
+        return true;
+      }
       RECT greeting{cr.left, cr.top + S(48), cr.right, cr.top + S(92)};
       RECT shortcuts{cr.left, cr.top + S(92), cr.right, cr.top + S(136)};
       if (RectContains(greeting, p)) {
@@ -3435,7 +3455,11 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_tabMenuOpen) {
     RECT mr = TabMenuRect();
     if (RectContains(mr, p)) {
-      int y = mr.top + S(8);
+      if (RectContains(CloseButtonRect(mr), p)) {
+        out = {CloseButtonRect(mr), "tabmenu-close-menu", 0, L"Chiudi"};
+        return true;
+      }
+      int y = mr.top + S(52);
       for (auto& e : kTabMenu) {
         int h = e.id[0] ? DensityPx(36) : S(12);
         RECT r{mr.left + S(4), y, mr.right - S(4), y + h};
@@ -3451,9 +3475,9 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_findOpen) {
     RECT fr = FindRect();
     if (RectContains(fr, p)) {
-      RECT prev{fr.right - S(124), fr.top + S(8), fr.right - S(92), fr.bottom - S(8)};
-      RECT next{fr.right - S(88), fr.top + S(8), fr.right - S(56), fr.bottom - S(8)};
-      RECT close{fr.right - S(48), fr.top + S(8), fr.right - S(12), fr.bottom - S(8)};
+      RECT prev{fr.right - S(132), fr.top + S(6), fr.right - S(100), fr.bottom - S(6)};
+      RECT next{fr.right - S(96), fr.top + S(6), fr.right - S(64), fr.bottom - S(6)};
+      RECT close{fr.right - S(52), fr.top + S(6), fr.right - S(16), fr.bottom - S(6)};
       if (RectContains(prev, p)) { out = {prev, "find-prev", 0, L"Precedente"}; return true; }
       if (RectContains(next, p)) { out = {next, "find-next", 0, L"Successivo"}; return true; }
       if (RectContains(close, p)) { out = {close, "find-close", 0, L"Chiudi"}; return true; }
@@ -3464,6 +3488,10 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_menuOpen) {
     RECT mr = MenuRect();
     if (RectContains(mr, p)) {
+      if (RectContains(CloseButtonRect(mr), p)) {
+        out = {CloseButtonRect(mr), "menu-close", 0, L"Chiudi"};
+        return true;
+      }
       for (int i = 0; i < (int)(sizeof(kMenuLeft) / sizeof(kMenuLeft[0])); ++i) {
         if (!kMenuLeft[i].id[0]) continue;
         RECT r = MenuEntryRect(mr, 0, i, kMenuLeft);
@@ -3484,8 +3512,12 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   if (g_panel != PanelKind::None) {
     RECT pr = PanelRect();
     if (RectContains(pr, p)) {
+      if (RectContains(CloseButtonRect(pr), p)) {
+        out = {CloseButtonRect(pr), "panel-close", 0, L"Chiudi"};
+        return true;
+      }
       if (g_panel == PanelKind::History) {
-        RECT clear{pr.right - S(116), pr.top + S(12), pr.right - S(16), pr.top + S(48)};
+        RECT clear{pr.right - S(162), pr.top + S(12), pr.right - S(62), pr.top + S(48)};
         if (RectContains(clear, p)) { out = {clear, "clear-history-panel", 0, nullptr}; return true; }
       }
       if (g_panel == PanelKind::History || g_panel == PanelKind::Bookmarks) {
@@ -3508,7 +3540,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
         return false;
       }
       if (g_panel == PanelKind::Downloads) {
-        RECT openDir{pr.right - S(140), pr.top + S(12), pr.right - S(16), pr.top + S(48)};
+        RECT openDir{pr.right - S(186), pr.top + S(12), pr.right - S(62), pr.top + S(48)};
         if (RectContains(openDir, p)) { out = {openDir, "open-downloads", 0, nullptr}; return true; }
         int top = pr.top + S(64), itemH = DensityPx(76);
         std::vector<int> visible;
@@ -3536,7 +3568,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
         return false;
       }
       if (g_panel == PanelKind::Profiles) {
-        RECT create{pr.right - S(116), pr.top + S(12), pr.right - S(16),
+        RECT create{pr.right - S(162), pr.top + S(12), pr.right - S(62),
                     pr.top + S(48)};
         if (RectContains(create, p)) {
           out = {create, "profile-create", 0, nullptr};
@@ -4190,6 +4222,11 @@ void EnsureMainHits() {
     }
   }
 }
+RECT CloseButtonRect(RECT surface) {
+  int size = S(36);
+  return RECT{surface.right - S(10) - size, surface.top + S(10),
+              surface.right - S(10), surface.top + S(10) + size};
+}
 RECT PanelRect() {
   RECT content = ContentRectClient();
   if (g_panelShown == PanelKind::Site || g_panel == PanelKind::Site) {
@@ -4228,7 +4265,7 @@ RECT MenuRect() {
   RECT c = ContentRectClient();
   int w = std::min(S(560), (int)(c.right - c.left) - S(16));
   auto columnH = [](const MenuEntry* entries, size_t count) {
-    int h = S(8);
+    int h = S(52);
     for (size_t i = 0; i < count; ++i)
       h += entries[i].id[0] ? DensityPx(32) : S(12);
     return h;
@@ -4244,7 +4281,7 @@ RECT MenuRect() {
 }
 RECT TabMenuRect() {
   RECT c = ClientRect(g_hwnd);
-  int w = S(288), h = S(16);
+  int w = S(288), h = S(60);
   for (auto& e : kTabMenu) h += e.id[0] ? DensityPx(36) : S(12);
   int left = std::max(S(4), std::min((int)g_tabMenuPos.x, (int)c.right - w - S(4)));
   int top = std::max(S(4), std::min((int)g_tabMenuPos.y, (int)c.bottom - h - S(4)));
@@ -6820,7 +6857,7 @@ void PaintPanelList(HDC dc, RECT pr, const std::vector<LinkItem>& items,
 }
 void PaintProfilesPanel(HDC dc, RECT pr) {
   TextC(dc, L"Profili e account",
-        RECT{pr.left + S(16), pr.top + S(10), pr.right - S(130),
+        RECT{pr.left + S(16), pr.top + S(10), pr.right - S(176),
              pr.top + S(52)},
         g_pal.text, 15, FW_MEDIUM);
   PaintButton(dc, RECT{pr.right - S(116), pr.top + S(12),
@@ -6932,14 +6969,14 @@ void PaintSitePanel(HDC dc, RECT pr) {
   if (http) IconLock(dc, icon, RGB(0xd9, 0x30, 0x25));
   else IconTune(dc, icon, g_pal.text);
   TextC(dc, host.empty() ? L"Pagina interna" : W(host),
-        RECT{icon.right + S(12), pr.top + S(12), pr.right - S(16),
+        RECT{icon.right + S(12), pr.top + S(12), pr.right - S(62),
              pr.top + S(38)}, g_pal.text, 15, FW_SEMIBOLD);
   std::wstring sub = !web ? L"Opzioni sito non disponibili qui"
                      : g_siteInfo.loaded && !g_siteInfo.origin.empty()
                          ? W(g_siteInfo.origin)
                          : L"Caricamento opzioni sito...";
   TextC(dc, sub,
-        RECT{icon.right + S(12), pr.top + S(38), pr.right - S(16),
+        RECT{icon.right + S(12), pr.top + S(38), pr.right - S(62),
              pr.top + S(60)}, g_pal.muted, 12);
   auto divider = [&](RECT r) {
     LineC(dc, pr.left + S(16), r.top, pr.right - S(16), r.top,
@@ -7065,12 +7102,24 @@ struct AnimShift {
       FillRectAlphaC(dc, veil, g_pal.strip, veilAlpha);
   }
 };
+void PaintCloseButton(HDC dc, RECT surface, const char* id) {
+  RECT r = CloseButtonRect(surface);
+  bool hover = HitHovered(id);
+  PaintLiquidGlass(dc, r, S(18), hover ? g_pal.hover : g_pal.panel,
+                   hover ? 244 : 232, hover);
+  int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+  int d = S(6);
+  LineC(dc, cx - d, cy - d, cx + d, cy + d, g_pal.text, 2);
+  LineC(dc, cx + d, cy - d, cx - d, cy + d, g_pal.text, 2);
+  AddHit(g_overlayHits, r, id, 0, L"Chiudi");
+}
 void PaintPanel(HDC dc) {
   if (g_panelShown == PanelKind::None || g_panelAnim <= 0.001) return;
   RECT pr = PanelRect();
   AnimShift shift(dc, fbperf::SlideOffset(g_panelAnim, S(34)), 0, pr, g_panelAnim);
   if (g_panelShown == PanelKind::Site) {
     PaintSitePanel(dc, pr);
+    PaintCloseButton(dc, pr, "panel-close");
     return;
   }
   // Ombra morbida a sinistra + pannello sollevato.
@@ -7083,14 +7132,17 @@ void PaintPanel(HDC dc) {
   PaintGlassRect(dc, pr, S(16), g_pal.panel, 242);
   if (g_panelShown == PanelKind::Downloads) {
     PaintDownloadsPanel(dc, pr);
+    PaintCloseButton(dc, pr, "panel-close");
     return;
   }
   if (g_panelShown == PanelKind::Extensions) {
     PaintExtensionsPanel(dc, pr);
+    PaintCloseButton(dc, pr, "panel-close");
     return;
   }
   if (g_panelShown == PanelKind::Profiles) {
     PaintProfilesPanel(dc, pr);
+    PaintCloseButton(dc, pr, "panel-close");
     return;
   }
   if (g_panelShown == PanelKind::History ||
@@ -7102,7 +7154,7 @@ void PaintPanel(HDC dc) {
           g_pal.text, 15, FW_MEDIUM);
     if (history)
       PaintButton(dc,
-                  RECT{pr.right - S(116), pr.top + S(12), pr.right - S(16),
+                  RECT{pr.right - S(162), pr.top + S(12), pr.right - S(62),
                        pr.top + S(48)},
                   L"Svuota", "clear-history-panel");
     PaintPanelList(dc, pr, history ? g_history : g_bookmarks,
@@ -7110,6 +7162,7 @@ void PaintPanel(HDC dc) {
                            : L"Nessun preferito. Premi la stella per aggiungerne uno.",
                    !history, history ? "history-open" : "bookmark-open",
                    "bookmark-delete");
+    PaintCloseButton(dc, pr, "panel-close");
     return;
   }
   // Shields.
@@ -7128,11 +7181,11 @@ void PaintPanel(HDC dc) {
                        : siteOn  ? L"Shields su"
                                  : L"Shields giù per questo sito";
   TextC(dc, title,
-        RECT{logo.right + S(12), pr.top + S(20), pr.right - S(16),
+        RECT{logo.right + S(12), pr.top + S(20), pr.right - S(62),
              pr.top + S(44)},
         g_pal.text, 16, FW_SEMIBOLD);
   TextC(dc, host.empty() ? L"Pagina interna" : W(host),
-        RECT{logo.right + S(12), pr.top + S(44), pr.right - S(16),
+        RECT{logo.right + S(12), pr.top + S(44), pr.right - S(62),
              pr.top + S(64)},
         g_pal.muted, 13);
   RECT countBox{pr.left + S(18), pr.top + S(76), pr.right - S(18),
@@ -7195,6 +7248,7 @@ void PaintPanel(HDC dc) {
   TextC(dc, W("Liste: " + ListInfoText()),
         RECT{pr.left + S(18), y + S(12), pr.right - S(18), pr.bottom - S(12)},
         g_pal.muted, 12, FW_NORMAL, DT_LEFT | DT_TOP | DT_WORDBREAK);
+  PaintCloseButton(dc, pr, "panel-close");
 }
 void PaintMenu(HDC dc) {
   if (g_menuAnim <= 0.001) return;
@@ -7202,6 +7256,10 @@ void PaintMenu(HDC dc) {
   AnimShift shift(dc, 0, -fbperf::SlideOffset(g_menuAnim, S(22)), mr, g_menuAnim);
   SoftShadow(dc, mr, S(8), S(10), S(3), g_pal.light ? 42 : 80);
   PaintGlassRect(dc, mr, S(14), g_pal.panel, 242);
+  TextC(dc, L"Menu", RECT{mr.left + S(16), mr.top + S(10),
+                          mr.right - S(58), mr.top + S(46)},
+        g_pal.text, 15, FW_MEDIUM);
+  PaintCloseButton(dc, mr, "menu-close");
   auto paintCol = [&](const MenuEntry* entries, int count, int col) {
     for (int i = 0; i < count; ++i) {
       RECT r = MenuEntryRect(mr, col, i, entries);
@@ -7230,7 +7288,7 @@ void PaintMenu(HDC dc) {
   paintCol(kMenuLeft, (int)(sizeof(kMenuLeft) / sizeof(kMenuLeft[0])), 0);
   paintCol(kMenuRight, (int)(sizeof(kMenuRight) / sizeof(kMenuRight[0])), 1);
   int midX = (mr.left + mr.right) / 2;
-  LineC(dc, midX, mr.top + S(10), midX, mr.bottom - S(56), g_pal.border, 1);
+  LineC(dc, midX, mr.top + S(54), midX, mr.bottom - S(56), g_pal.border, 1);
   RECT zr{mr.left + S(4), mr.bottom - S(52), mr.right - S(4), mr.bottom - S(8)};
   LineC(dc, zr.left + S(8), zr.top, zr.right - S(8), zr.top, g_pal.border, 1);
   TextC(dc, L"Zoom", RECT{zr.left + S(12), zr.top, zr.left + S(90), zr.bottom},
@@ -7258,7 +7316,11 @@ void PaintTabMenu(HDC dc) {
   SoftShadow(dc, mr, S(8), S(10), S(3), g_pal.light ? 42 : 80);
   PaintGlassRect(dc, mr, S(14), g_pal.panel, 242);
   UiTab* tab = FindUiTab(g_tabMenuTabId);
-  int y = mr.top + S(8);
+  TextC(dc, L"Scheda", RECT{mr.left + S(16), mr.top + S(10),
+                            mr.right - S(58), mr.top + S(46)},
+        g_pal.text, 15, FW_MEDIUM);
+  PaintCloseButton(dc, mr, "tabmenu-close-menu");
+  int y = mr.top + S(52);
   for (auto& e : kTabMenu) {
     int h = e.id[0] ? DensityPx(36) : S(12);
     RECT r{mr.left + S(4), y, mr.right - S(4), y + h};
@@ -7298,15 +7360,23 @@ void PaintFindBar(HDC dc) {
           g_pal.muted, 12, FW_NORMAL, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
   struct B { RECT r; const wchar_t* label; const char* id; };
   B btns[] = {
-      {{fr.right - S(124), fr.top + S(8), fr.right - S(92), fr.bottom - S(8)}, L"↑", "find-prev"},
-      {{fr.right - S(88), fr.top + S(8), fr.right - S(56), fr.bottom - S(8)}, L"↓", "find-next"},
-      {{fr.right - S(48), fr.top + S(8), fr.right - S(12), fr.bottom - S(8)}, L"✕", "find-close"},
+      {{fr.right - S(132), fr.top + S(6), fr.right - S(100), fr.bottom - S(6)}, L"↑", "find-prev"},
+      {{fr.right - S(96), fr.top + S(6), fr.right - S(64), fr.bottom - S(6)}, L"↓", "find-next"},
+      {{fr.right - S(52), fr.top + S(6), fr.right - S(16), fr.bottom - S(6)}, L"✕", "find-close"},
   };
   for (auto& b : btns) {
-    if (HitHovered(b.id)) PaintLiquidGlass(dc, b.r, S(12), g_pal.hover, 235);
-    TextC(dc, b.label, b.r, g_pal.text, 14, FW_NORMAL,
-          DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    AddHit(g_overlayHits, b.r, b.id);
+    PaintLiquidGlass(dc, b.r, S(18),
+                     HitHovered(b.id) ? g_pal.hover : g_pal.panel,
+                     HitHovered(b.id) ? 244 : 232, HitHovered(b.id));
+    if (std::string(b.id) == "find-close") {
+      int cx = (b.r.left + b.r.right) / 2, cy = (b.r.top + b.r.bottom) / 2;
+      LineC(dc, cx - S(6), cy - S(6), cx + S(6), cy + S(6), g_pal.text, 2);
+      LineC(dc, cx + S(6), cy - S(6), cx - S(6), cy + S(6), g_pal.text, 2);
+    } else {
+      TextC(dc, b.label, b.r, g_pal.text, 14, FW_NORMAL,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    AddHit(g_overlayHits, b.r, b.id, 0, L"Chiudi");
   }
 }
 std::string FmtBytes(int64_t v) {
@@ -7318,9 +7388,9 @@ std::string FmtBytes(int64_t v) {
 }
 void PaintDownloadsPanel(HDC dc, RECT pr) {
   TextC(dc, L"Download", RECT{pr.left + S(16), pr.top + S(10),
-                              pr.right - S(150), pr.top + S(52)},
+                              pr.right - S(196), pr.top + S(52)},
         g_pal.text, 15, FW_MEDIUM);
-  PaintButton(dc, RECT{pr.right - S(140), pr.top + S(12), pr.right - S(16),
+  PaintButton(dc, RECT{pr.right - S(186), pr.top + S(12), pr.right - S(62),
                        pr.top + S(48)}, L"Apri cartella", "open-downloads");
   int top = pr.top + S(64), itemH = DensityPx(76);
   int viewH = pr.bottom - top - S(12);
@@ -7383,7 +7453,7 @@ void PaintDownloadsPanel(HDC dc, RECT pr) {
 void PaintExtensionsPanel(HDC dc, RECT pr) {
   ExtPanelGeom g = ExtPanelGeometry(pr);
   TextC(dc, L"Estensioni", RECT{pr.left + S(16), pr.top + S(10),
-                                pr.right - S(160), pr.top + S(52)},
+                                pr.right - S(206), pr.top + S(52)},
         g_pal.text, 15, FW_MEDIUM);
   PaintButton(dc, g.addFolder, L"Aggiungi cartella", "extension-add");
   TextC(dc, L"Cerca nel Chrome Web Store",
@@ -7560,14 +7630,14 @@ void PaintToast(HDC dc) {
   SoftShadow(dc, tr, UiRadius(16), S(14), S(5), g_pal.light ? 52 : 110);
   PaintGlassRect(dc, tr, S(14), g_pal.card, 242);
   TextC(dc, g_toastTitle.empty() ? L"Aggiornamento disponibile" : W(g_toastTitle),
-        RECT{tr.left + S(16), tr.top + S(12), tr.right - S(16), tr.top + S(38)},
+        RECT{tr.left + S(16), tr.top + S(12), tr.right - S(58), tr.top + S(38)},
         g_pal.text, 15, FW_SEMIBOLD);
   std::string desc = g_toastBody.empty()
       ? "FraBrowser v" + g_updateUi.latest + " è disponibile. Hai v" +
             kAppVersion + "."
       : g_toastBody;
   TextC(dc, W(desc),
-        RECT{tr.left + S(16), tr.top + S(38), tr.right - S(16), tr.top + S(66)},
+        RECT{tr.left + S(16), tr.top + S(38), tr.right - S(58), tr.top + S(66)},
         g_pal.muted, 13, FW_NORMAL, DT_LEFT | DT_TOP | DT_WORDBREAK);
   if (g_toastIsUpdate) {
     PaintButton(dc, ToastSecondaryRect(), L"Dopo", "toast-later");
@@ -7575,6 +7645,7 @@ void PaintToast(HDC dc) {
   } else {
     PaintButton(dc, ToastPrimaryRect(), L"OK", "toast-later", true);
   }
+  PaintCloseButton(dc, tr, "toast-close");
 }
 void PaintCustomize(HDC dc) {
   if (g_customizeAnim <= 0.001) return;
@@ -7583,12 +7654,13 @@ void PaintCustomize(HDC dc) {
   SoftShadow(dc, cr, UiRadius(18), S(14), S(5), g_pal.light ? 52 : 110);
   PaintGlassRect(dc, cr, S(14), g_pal.panel, 242);
   TextC(dc, L"Personalizza Nuova scheda",
-        RECT{cr.left + S(18), cr.top + S(14), cr.right - S(18), cr.top + S(42)},
+        RECT{cr.left + S(18), cr.top + S(14), cr.right - S(58), cr.top + S(42)},
         g_pal.text, 15, FW_MEDIUM);
   PaintSwitchRow(dc, RECT{cr.left, cr.top + S(48), cr.right, cr.top + S(92)},
                  L"Saluto e data", L"", g_prefGreeting, "nt-pref-greeting");
   PaintSwitchRow(dc, RECT{cr.left, cr.top + S(92), cr.right, cr.top + S(136)},
                  L"Scorciatoie", L"", g_prefShortcuts, "nt-pref-shortcuts");
+  PaintCloseButton(dc, cr, "customize-close");
 }
 void PaintModal(HDC dc, RECT content) {
   if (g_modalAnim <= 0.001) return;
@@ -7623,9 +7695,10 @@ void PaintModal(HDC dc, RECT content) {
     primary = L"Invia via email";
   }
   TextC(dc, title,
-        RECT{mr.left + S(24), mr.top + S(20), mr.right - S(24),
+        RECT{mr.left + S(24), mr.top + S(20), mr.right - S(64),
              mr.top + S(52)},
         g_pal.text, 17, FW_MEDIUM);
+  PaintCloseButton(dc, mr, "modal-close");
   auto field = [&](int index, const wchar_t* label, HWND edit,
                    int width = 0) {
     RECT r = ModalFieldRect(index);
@@ -8619,7 +8692,10 @@ void SetFindOpen(bool open) {
   InvalidateOverlay();
   if (open && g_findEdit) {
     SetFocus(g_findEdit);
-    SendMessageW(g_findEdit, EM_SETSEL, 0, -1);
+    if (GetWindowTextLengthW(g_findEdit) == 0)
+      SendMessageW(g_findEdit, EM_SETSEL, 0, 0);
+    else
+      SendMessageW(g_findEdit, EM_SETSEL, 0, -1);
   }
   KickAnim();
   if (!open) RestoreWebFocus(true);
@@ -10084,7 +10160,13 @@ void FocusEditEnd(HWND edit, bool selectAll) {
   g_focusIntentSelectAll = selectAll;
   g_focusIntentTick = TickMs();
   SetFocus(edit);
-  SendMessageW(edit, EM_SETSEL, selectAll ? 0 : -1, -1);
+  // Ctrl+L seleziona URL reale; campo vuoto: caret 0, mai range
+  // 0..-1 che Windows puo' dipingere come blocco azzurro sul
+  // placeholder (bug 4.1.5).
+  if (GetWindowTextLengthW(edit) == 0)
+    SendMessageW(edit, EM_SETSEL, 0, 0);
+  else
+    SendMessageW(edit, EM_SETSEL, selectAll ? 0 : -1, -1);
   InvalidateRect(edit, nullptr, TRUE);
   if (HWND parent = GetParent(edit))
     PostMessageW(parent, WM_APP_FOCUS_EDIT, selectAll ? 1 : 0,
@@ -10102,7 +10184,10 @@ void RetryFocusEdit(HWND edit, bool selectAll) {
   if (TickMs() - g_focusIntentTick > 1000) return;
   if (!IsWindowVisible(edit) || !IsWindowEnabled(edit)) return;
   if (GetFocus() != edit) SetFocus(edit);
-  SendMessageW(edit, EM_SETSEL, selectAll ? 0 : -1, -1);
+  if (GetWindowTextLengthW(edit) == 0)
+    SendMessageW(edit, EM_SETSEL, 0, 0);
+  else
+    SendMessageW(edit, EM_SETSEL, selectAll ? 0 : -1, -1);
   g_focusIntentEdit = nullptr;
 }
 void FocusAddressBar() {
@@ -10567,6 +10652,26 @@ void HandleHit(const Hit& hit, bool overlay) {
   } else if (id == "update-install") {
     FlushSaveData();
     StartUpdateInstall();
+  } else if (id == "panel-close") {
+    ClosePanels();
+  } else if (id == "menu-close") {
+    SetMenu(false);
+  } else if (id == "tabmenu-close-menu") {
+    SetTabMenu(false);
+  } else if (id == "modal-close") {
+    CloseProfileModal();
+  } else if (id == "customize-close") {
+    g_customizeOpen = false;
+    NativeLayoutOverlay();
+    InvalidateOverlayAnimAreas();
+    KickAnim();
+    RestoreWebFocus(true);
+  } else if (id == "toast-close") {
+    g_toastOpen = false;
+    NativeLayoutOverlay();
+    InvalidateOverlayAnimAreas();
+    KickAnim();
+    RestoreWebFocus(true);
   } else if (id == "toast-body" || id == "customize-body") {
     // Click ingoiato dall'elemento in primo piano.
     return;
@@ -11151,6 +11256,11 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
                                   LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
   int id = (int)ref;
   if (msg == WM_PAINT && (id == 1 || id == 2)) {
+    if (GetWindowTextLengthW(hwnd) == 0) {
+      DWORD selStart = 0, selEnd = 0;
+      SendMessageW(hwnd, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+      if (selStart != selEnd) SendMessageW(hwnd, EM_SETSEL, 0, 0);
+    }
     LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
     if (GetWindowTextLengthW(hwnd) == 0) {
       HDC dc = GetDC(hwnd);
@@ -11307,7 +11417,15 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
       }
     }
   }
-  return DefSubclassProc(hwnd, msg, wParam, lParam);
+  LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+  if ((id == 1 || id == 2) && GetWindowTextLengthW(hwnd) == 0 &&
+      (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+       msg == WM_MOUSEMOVE || msg == WM_CHAR || msg == WM_KEYDOWN ||
+       msg == WM_SETFOCUS)) {
+    SendMessageW(hwnd, EM_SETSEL, 0, 0);
+    InvalidateRect(hwnd, nullptr, TRUE);
+  }
+  return result;
 }
 void HandleComboChange(int id) {
   if (id == 28) {

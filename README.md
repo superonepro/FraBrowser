@@ -12,6 +12,7 @@ Se il runtime WebView2 manca, FraBrowser lo scarica e lo installa da solo alla p
 
 ## Funzioni
 
+- **4.1.5 niente blocco azzurro + X ovunque**: selezione residua EDIT collassata a campo vuoto (placeholder intero, Ctrl+L seleziona solo URL reale), X Liquid Glass 36px su menu/pannelli/modali/find/toast/menu scheda/Personalizza con animazione chiusura, Esc/click fuori invariati.
 - **4.1.4 animazioni visibili**: slide+fade reali nel paint per menu/pannelli/find/tab-menu/toast/modali (160–280 ms), sidebar slide, entrance Nuova scheda/Impostazioni con stagger, hover con crescita/lift; dirty rect mirati, cache aurora, reduced motion rispettato.
 - **4.1.3 veloce/fluida**: aurora statica in cache bitmap, GDI+ bilanciato senza HighQuality su ogni forma, fast-path glass pulsanti/schede, ombre 2 strati, niente repaint chrome intera per hover/KickAnim, tick mirato e frame pacing ~60fps con delta clampato. Testo/striscia ripristinati pre-4.1.2, icona Task Manager corretta mantenuta, default opaco e vero glass opt-in watchdog invariati. FPS Windows da verificare sul PC, log Perf sopra 8ms.
 - **4.1.2**: striscia bianca sopra pillole/sidebar rimossa (highlight speculare morbido, niente linea dura), icona FraBrowser DIB multi-size 16–64 + PNG 128/256 con `WM_SETICON` big/small per Task Manager/taskbar/Setup/collegamenti, testo meno stretto con tracking naturale. Default opaco funzionante e vero glass opt-in con watchdog invariati.
