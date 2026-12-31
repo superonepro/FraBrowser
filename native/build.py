@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.1.2 (striscia bianca, icona e testo corretti)
+    leggimi = r"""FraBrowser 4.1.3 (veloce e animazioni fluide)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,7 +86,7 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
-Novita 4.1.2: striscia bianca rimossa (highlight speculare morbido, niente linea dura sopra pillole/sidebar), icona FraBrowser DIB multi-size per Task Manager/taskbar/Setup/collegamenti, testo meno stretto con tracking naturale. Default opaco e vero glass opt-in watchdog invariati.
+Novita 4.1.3: performance e animazioni fluide. Aurora statica in cache bitmap, GDI+ bilanciato (niente HighQuality su ogni forma), fast-path glass per pulsanti/schede, ombre a 2 strati, niente repaint chrome intera per hover/KickAnim, tick animazione mirato a schede/caption, frame pacing ~60fps con delta clampato. Resa testo/striscia ripristinata pre-4.1.2 (niente tracking extra, banda EDIT arrotondata fusa), icona Task Manager corretta mantenuta. Default opaco visibile, vero glass opt-in watchdog, funzioni/dati/cookie/estensioni invariati.
 Novita 4.1.1: EMERGENZA finestra grigia/vuota 4.1.0 corretta.
 - Log reale: Probe/Attach DComp ok, paint/click/updater vivi, ma UI
   invisibile sopra acrylic grigio. Causa architetturale: shell

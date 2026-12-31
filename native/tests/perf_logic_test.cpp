@@ -91,6 +91,13 @@ int main() {
   double newMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
   std::printf("host match x%d: vecchio %.1f ms -> nuovo %.1f ms (%.1fx)\n",
               kIter, oldMs, newMs, oldMs / std::max(0.001, newMs));
+  assert(kAnimIntervalMs == 16);
+  assert(AnimDeltaSeconds(0) == 0.001);
+  assert(AnimDeltaSeconds(16) == 0.016);
+  assert(AnimDeltaSeconds(500) == 0.05);
+  assert(Approach(0, 1, 6.0, 0.016) > 0.09);
+  assert(Approach(0.99, 1, 6.0, 0.05) == 1);
+  assert(Approach(1, 0, 6.0, 0.016) < 0.91);
   std::printf("perf_logic_test OK (sink=%d)\n", (int)sink);
   return 0;
 }

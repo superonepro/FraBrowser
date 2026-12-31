@@ -63,4 +63,21 @@ inline bool HostMatchesDomain(std::string_view host,
 // tardi da non contendere CPU con il primo paint della finestra.
 inline constexpr int kPrewarmDelayMs = 400;
 
+// 4.1.3 frame pacing: timer ~60fps, delta clampato (niente salti dopo
+// paint lento), easing esponenziale indipendente dal frame rate.
+inline constexpr int kAnimIntervalMs = 16;
+inline double AnimDeltaSeconds(int64_t elapsedMs) {
+  if (elapsedMs < 1) elapsedMs = 1;
+  if (elapsedMs > 50) elapsedMs = 50;
+  return elapsedMs / 1000.0;
+}
+inline double Approach(double v, double target, double speed, double dt) {
+  double step = speed * dt;
+  if (v < target) return std::min(target, v + step);
+  return std::max(target, v - step);
+}
+// Paint sopra ~8ms in animazione = frame a rischio (budget 16.7ms);
+// log solo sopra soglia per non inondare il file.
+inline constexpr double kSlowPaintLogMs = 8.0;
+
 }  // namespace fbperf

@@ -1,4 +1,4 @@
-// FraBrowser 4.1.2 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.1.3 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -1102,7 +1102,7 @@ void EnsureAnimTimer() {
   if (AnimationsActive()) {
     // Solo spinner di caricamento: 15fps bastano, niente paint chrome
     // a 60fps per tutta la durata del caricamento pagina.
-    int interval = OnlyLoadingSpinner() ? 66 : 16;
+    int interval = OnlyLoadingSpinner() ? 66 : fbperf::kAnimIntervalMs;
     if (!g_animTimerOn || interval != g_animInterval) {
       g_animTimerOn = true;
       g_animInterval = interval;
@@ -1145,7 +1145,8 @@ void KickAnim() {
     return;
   }
   EnsureAnimTimer();
-  InvalidateChrome();
+  // 4.1.3: niente repaint chrome intera a ogni KickAnim/hover;
+  // le aree overlay animate e i rect hover sono gia' mirati.
   InvalidateOverlayAnimAreas();
 }
 
@@ -2391,16 +2392,15 @@ bool EnsureGdiplus() {
 Gdiplus::Graphics* g_paintGraphics = nullptr;
 HDC g_paintGraphicsDc = nullptr;
 void ConfigureGraphics(Gdiplus::Graphics* g) {
-  // 4.1.0 hi-DPI nitido: AA alta qualita', pixel offset HQ,
-  // compositing/interpolazione HQ (favicon/icone bicubiche). Costo
-  // contenuto dai dirty rect; niente supersampling 2x dell'intera
-  // chrome (4x pixel su aurora/gradienti, ClearType perso e rischio
-  // disallineamento cache Nuova scheda su PC debole).
-  g->SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-  g->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+  // 4.1.3 performance: AA resta, ma niente modalita' HighQuality
+  // GDI+ su ogni primitiva (log reale: chrome 245-502 ms, overlay
+  // 75-80 ms su GPU software). Bilanciato come 3.5.12: smoothing AA,
+  // pixel offset mezzo pixel, compositing veloce, favicon bilineari.
+  g->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
   g->SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-  g->SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-  g->SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+  g->SetCompositingQuality(Gdiplus::CompositingQualityHighSpeed);
+  g->SetInterpolationMode(Gdiplus::InterpolationModeBilinear);
   g->SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 }
 struct ShapeGraphics {
@@ -2791,7 +2791,7 @@ void SoftShadow(HDC dc, RECT r, int radius, int blur = -1,
   blur = std::min(blur, S(10));
   offsetY = std::min(offsetY, S(3));
   alpha = std::min(alpha, g_pal.light ? 34 : 48);
-  int steps = 3;  // 3.5.12: uno strato alpha in meno per ombra
+  int steps = 2;  // 4.1.3: due strati bastano, meno path alpha
   for (int i = steps; i >= 1; --i) {
     int grow = std::max(1, blur * i / steps);
     RECT sr = r;
@@ -2957,10 +2957,8 @@ void DrawTextOptical(HDC dc, const std::wstring& text, RECT r, COLORREF c,
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, c);
   HGDIOBJ old = SelectObject(dc, Font(px, weight));
-  int oldExtra = SetTextCharacterExtra(dc, std::max(1, S(0.45)));
   RECT rr = OpticalTextRect(dc, r, px, weight, flags);
   DrawTextW(dc, text.c_str(), -1, &rr, flags);
-  SetTextCharacterExtra(dc, oldExtra);
   SelectObject(dc, old);
   if (MaskActive(dc)) {
     // Copertura glifi opaca nella mask (stesso rect ottico/font):
@@ -2968,10 +2966,8 @@ void DrawTextOptical(HDC dc, const std::wstring& text, RECT r, COLORREF c,
     SetBkMode(g_maskDc, TRANSPARENT);
     SetTextColor(g_maskDc, RGB(255,255,255));
     HGDIOBJ mold = SelectObject(g_maskDc, Font(px, weight));
-    int moldExtra = SetTextCharacterExtra(g_maskDc, std::max(1, S(0.45)));
     RECT mr = rr;
     DrawTextW(g_maskDc, text.c_str(), -1, &mr, flags);
-    SetTextCharacterExtra(g_maskDc, moldExtra);
     SelectObject(g_maskDc, mold);
   }
 }
@@ -2998,9 +2994,7 @@ int TextWidth(HDC dc, const std::wstring& text, int px, int weight) {
   const std::wstring& shown = TrW(text);
   HGDIOBJ old = SelectObject(dc, Font(px, weight));
   SIZE sz{};
-  int oldExtra = SetTextCharacterExtra(dc, std::max(1, S(0.45)));
   GetTextExtentPoint32W(dc, shown.c_str(), (int)shown.size(), &sz);
-  SetTextCharacterExtra(dc, oldExtra);
   SelectObject(dc, old);
   return sz.cx;
 }
@@ -5103,7 +5097,51 @@ COLORREF AuroraColor(int i) {
   COLORREF h = hues[std::max(0, std::min(4, i))];
   return MixColor(h, g_pal.strip, g_pal.light ? 0.45 : 0.25);
 }
+struct AuroraCacheEntry { HBITMAP bmp=nullptr; int w=0,h=0; uint64_t key=0; };
+std::vector<AuroraCacheEntry> g_auroraCache;
+void PaintAuroraBackdropRaw(HDC dc, RECT r, const RECT& dirty);
 void PaintAuroraBackdrop(HDC dc, RECT r, const RECT& dirty) {
+  RECT in{};
+  if (!IntersectRect(&in, &r, &dirty)) return;
+  MaskFillRect(dc, in, g_pal.light ? 132 : 150);
+  int w = std::max(1L, r.right - r.left), h = std::max(1L, r.bottom - r.top);
+  uint64_t key = HashMix64((uint64_t)w, (uint64_t)h);
+  key = HashMix64(key, (uint64_t)g_pal.strip);
+  key = HashMix64(key, (uint64_t)g_pal.toolbar);
+  key = HashMix64(key, (uint64_t)AccentColor());
+  key = HashMix64(key, g_pal.light ? 1 : 0);
+  for (auto& e : g_auroraCache) {
+    if (e.bmp && e.w == w && e.h == h && e.key == key) {
+      HDC mem = CreateCompatibleDC(dc);
+      HGDIOBJ old = SelectObject(mem, e.bmp);
+      BitBlt(dc, in.left, in.top, in.right - in.left, in.bottom - in.top,
+             mem, in.left - r.left, in.top - r.top, SRCCOPY);
+      SelectObject(mem, old); DeleteDC(mem);
+      return;
+    }
+  }
+  HDC mem = CreateCompatibleDC(dc);
+  HBITMAP bmp = CreateCompatibleBitmap(dc, w, h);
+  HGDIOBJ old = SelectObject(mem, bmp);
+  RECT local{0, 0, w, h};
+  HDC savedMask = g_maskDc; HDC savedColor = g_maskColorDc;
+  Gdiplus::Graphics* savedMaskG = g_maskGraphics;
+  g_maskDc = nullptr; g_maskColorDc = nullptr; g_maskGraphics = nullptr;
+  Gdiplus::Graphics* savedPaintG = g_paintGraphics; HDC savedPaintDc = g_paintGraphicsDc;
+  g_paintGraphics = nullptr; g_paintGraphicsDc = nullptr;
+  PaintAuroraBackdropRaw(mem, local, local);
+  g_maskDc = savedMask; g_maskColorDc = savedColor; g_maskGraphics = savedMaskG;
+  g_paintGraphics = savedPaintG; g_paintGraphicsDc = savedPaintDc;
+  if (g_auroraCache.size() >= 4) {
+    DeleteObject(g_auroraCache.front().bmp);
+    g_auroraCache.erase(g_auroraCache.begin());
+  }
+  g_auroraCache.push_back(AuroraCacheEntry{bmp, w, h, key});
+  BitBlt(dc, in.left, in.top, in.right - in.left, in.bottom - in.top,
+         mem, in.left - r.left, in.top - r.top, SRCCOPY);
+  SelectObject(mem, old); DeleteDC(mem);
+}
+void PaintAuroraBackdropRaw(HDC dc, RECT r, const RECT& dirty) {
   RECT in{};
   if (!IntersectRect(&in, &r, &dirty)) return;
   // Alpha reale shell: DWM acrylic/desktop dietro (4.1.0).
@@ -5138,6 +5176,17 @@ void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
   if (r.right <= r.left || r.bottom <= r.top) return;
   radius = std::max(S(6), std::min(radius, (int)(r.bottom-r.top)/2));
   MaskFillRect(dc, r, std::min(alpha, 228), radius);
+  bool small = (r.right - r.left) <= S(280) && (r.bottom - r.top) <= S(72);
+  if (small && !strong) {
+    // 4.1.3 fast-path pulsanti/schede: una superficie + bordo.
+    // Prima clip+gradiente+speculare+rifrazione+bordo per ogni
+    // controllo, a ogni frame hover/animazione.
+    COLORREF fill = MixColor(base, RGB(255,255,255), g_pal.light ? 0.18 : 0.08);
+    RoundRectAlphaC(dc, r, radius, fill, alpha,
+                    g_pal.light ? RGB(255,255,255) : g_pal.border, 1,
+                    g_pal.light ? 110 : 120);
+    return;
+  }
   ShapeGraphics sg(dc);
   if (!sg) {
     RoundRectAlphaC(dc, r, radius, base, 255, g_pal.border, 1);
@@ -5156,23 +5205,17 @@ void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
       GpColor(top, alpha), GpColor(bottom, std::max(120, alpha-28)));
   sg.g->FillRectangle(&grad, (float)r.left,(float)r.top,
                       (float)(r.right-r.left),(float)(r.bottom-r.top));
-  bool large = (r.right-r.left) > S(150) || (r.bottom-r.top) > S(90);
-  if (large || strong) {
-    int w=r.right-r.left, h=r.bottom-r.top;
-    CircleAlphaC(dc, RECT{r.left-w/4, r.top-h/2, r.left+w/2, r.top+h/2},
-                 AuroraColor(0), g_pal.light ? 34 : 30);
-    CircleAlphaC(dc, RECT{r.right-w/2, r.bottom-h/2, r.right+w/4, r.bottom+h/2},
-                 AuroraColor(2), g_pal.light ? 30 : 28);
-    CircleAlphaC(dc, RECT{r.left+w/3, r.top-h/3, r.right-w/6, r.top+h/2},
-                 AuroraColor(3), g_pal.light ? 22 : 20);
-  }
+  // 4.1.3: niente blob alpha extra nelle superfici grandi; aurora
+  // statica sotto + gradiente/speculare bastano e costano molto meno.
   // Highlight speculare: fascia superiore morbida + linea di luce.
   int hh = std::max(S(6), (int)((r.bottom-r.top)*0.46));
   RECT spec{r.left+S(2), r.top+S(1), r.right-S(2), r.top+hh};
   RoundRectAlphaC(dc, spec, std::max(0,radius-S(2)), RGB(255,255,255),
                   g_pal.light ? 34 : 28);
-  // Niente linea bianca dura sul bordo superiore (feedback 4.1.2):
-  // solo gradiente speculare morbido clippato nella forma.
+  // Linea di luce superiore sottile (resa pre-4.1.2 ripristinata,
+  // alpha bassa: niente striscia bianca dura).
+  LineC(dc, r.left + radius, r.top + 1, r.right - radius, r.top + 1,
+        RGB(255,255,255), 1);
   // Rifrazione simulata: bordo interno offset verso il basso.
   RECT refr = r; InflateRect(&refr, -S(2), -S(2)); OffsetRect(&refr, 0, S(1));
   RoundRectAlphaC(dc, refr, std::max(0,radius-S(2)), AuroraColor(2), 0,
@@ -5195,16 +5238,9 @@ void PaintGlassInput(HDC dc, RECT r, int radius, COLORREF base,
   PaintLiquidGlass(dc, r, radius, base, 238, true);
   RECT edit = CenteredEditRect(r);
   RECT band{r.left+S(3), edit.top-S(1), r.right-S(3), edit.bottom+S(1)};
-  FillRectC(dc, band, editBg);
-  // Luce sopra la banda e rifrazione sotto: mai sotto l'EDIT.
-  if (band.top > r.top+S(2))
-    RoundRectAlphaC(dc, RECT{r.left+S(3), r.top+S(2), r.right-S(3), band.top},
-                    std::max(0, radius-S(3)), RGB(255,255,255),
-                    g_pal.light ? 22 : 18);
-  if (band.bottom < r.bottom-S(2))
-    RoundRectAlphaC(dc, RECT{r.left+S(3), band.bottom, r.right-S(3), r.bottom-S(2)},
-                    std::max(0, radius-S(3)), AuroraColor(2),
-                    g_pal.light ? 18 : 22);
+  // Banda EDIT arrotondata e fusa: niente strisce bianche sopra/sotto
+  // (regressione 4.1.2) e niente barra nera.
+  RoundRectAlphaC(dc, band, std::max(0, radius-S(4)), editBg, 255);
   RoundRectAlphaC(dc, r, radius, base, 0,
                   focused ? AccentColor() : g_pal.border, focused ? 2 : 1,
                   focused ? 255 : 150);
@@ -5247,7 +5283,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
     RECT frame = content;
     InflateRect(&frame, S(12), S(12));
     if (RectsIntersect(dirty, frame)) {
-      for (int i = 3; i >= 1; --i) {
+      for (int i = 2; i >= 1; --i) {
         RECT sh = content;
         InflateRect(&sh, S(3) * i, S(3) * i);
         OffsetRect(&sh, 0, S(2));
@@ -11858,6 +11894,8 @@ void NativeBeforeDestroy() {
   ClearGdiCaches();
   FreeBackBuffers();
   if (g_ntBgBmp) { DeleteObject(g_ntBgBmp); g_ntBgBmp = nullptr; }
+  for (auto& e : g_auroraCache) if (e.bmp) DeleteObject(e.bmp);
+  g_auroraCache.clear();
   if (g_gdiplusToken) Gdiplus::GdiplusShutdown(g_gdiplusToken);
 }
 void NativeThemeChanged() {
@@ -11937,12 +11975,10 @@ void NativeOnTimer(UINT_PTR id) {
     ShowTooltipNow();
   } else if (id == TIMER_ANIM) {
     int64_t now = TickMs();
-    double dt = std::min(0.05, std::max(0.001, (now - g_lastAnimTick) / 1000.0));
+    double dt = fbperf::AnimDeltaSeconds(now - g_lastAnimTick);
     g_lastAnimTick = now;
     auto approach = [&](double& v, double target, double speed) {
-      double step = speed * dt;
-      if (v < target) v = std::min(target, v + step);
-      else v = std::max(target, v - step);
+      v = fbperf::Approach(v, target, speed, dt);
     };
     double prevPanel = g_panelAnim, prevMenu = g_menuAnim;
     double prevCustomize = g_customizeAnim, prevModal = g_modalAnim;
@@ -12018,8 +12054,21 @@ void NativeOnTimer(UINT_PTR id) {
     UiTab* activeTab = ActiveTab();
     bool popActive = now < g_starPopUntil || now < g_shieldPopUntil;
     if (fbperf::ChromeAnimRepaint(
-            tabMoving, activeTab && activeTab->loading, popActive))
-      InvalidateMain();
+            tabMoving, activeTab && activeTab->loading, popActive)) {
+      // Solo viewport schede + caption/barra caricamento, mai sidebar
+      // intera a ogni tick.
+      fbzen::Layout z = ZenLayout();
+      InvalidateMainRect(ToRect(z.tabsViewport));
+      InvalidateMainRect(ToRect(z.caption));
+      RECT content = ToRect(z.content);
+      InvalidateMainRect(RECT{content.left, content.top - S(2),
+                              content.right, content.top + S(4)});
+      if (popActive) {
+        ToolbarGeom tg = GetToolbarGeom();
+        InvalidateMainRect(tg.omni);
+        InvalidateMainRect(tg.shield);
+      }
+    }
     EnsureAnimTimer();
   }
 }
