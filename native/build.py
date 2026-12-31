@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.13 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.14 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.13 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.14 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,15 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.14: ID profilo estensioni mappato davvero.
+- WebView2/AddBrowserExtension unpacked senza manifest key assegna
+  ID da percorso cartella, diverso da ID Web Store: Free Game
+  Claimer mndg... nel profilo e mhian... Ora FraBrowser calcola
+  ID-da-percorso (SHA256 UTF-16LE), matcha metadata->profilo,
+  salva profileId e usa chrome-extension://profileId/popup.html.
+- Fallback nome esatto univoco, auto-riparazione solo se davvero
+  assente, metadata repair senza snapshot stale, niente fallback
+  profilo principale per profili nominati.
 Novita 3.5.13: estensioni/popup/stato riparati + nuovo logo.
 - Manifest riletto sempre: popup/opzioni/icona da action,
   browser_action o page_action (MV3/MV2), percorsi normalizzati;

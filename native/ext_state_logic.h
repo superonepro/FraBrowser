@@ -15,4 +15,11 @@ inline bool ShouldReenable(bool inProfile, bool enabled,
                            bool desiredEnabled, bool alreadyTried) {
   return inProfile && !enabled && desiredEnabled && !alreadyTried;
 }
+// WebView2 removes an unpacked extension if its folder content changes
+// or profile registration is lost. Metadata + intact folder can repair
+// it by AddBrowserExtension again, once per session/profile/id.
+inline bool ShouldRepairMissing(bool inProfile, bool desiredEnabled,
+                                bool folderHasManifest, bool alreadyTried) {
+  return !inProfile && desiredEnabled && folderHasManifest && !alreadyTried;
+}
 }  // namespace fbextstate

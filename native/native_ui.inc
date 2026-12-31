@@ -9000,7 +9000,9 @@ void OpenExtPopup(const ExtensionItem& item, RECT anchorClient) {
   g_extPopup.name = item.name;
   ShowWindow(hwnd, SW_SHOW);
   SetForegroundWindow(hwnd);
-  std::string url = "chrome-extension://" + item.id + "/" + item.popupPath;
+  std::string url = "chrome-extension://" +
+      (item.profileId.empty() ? item.id : item.profileId) + "/" +
+      item.popupPath;
   std::string name = item.name;
   auto* hnd = MakeHandler<CtrlCompletedHandler>(
       [hwnd, url, name](HRESULT hr,
@@ -9142,7 +9144,9 @@ void OpenExtensionAction(size_t index) {
   }
   if (!item.optionsPath.empty()) {
     ClosePanels();
-    CreateUiTab("chrome-extension://" + item.id + "/" + item.optionsPath,
+    CreateUiTab("chrome-extension://" +
+                    (item.profileId.empty() ? item.id : item.profileId) +
+                    "/" + item.optionsPath,
                 false, true);
     return;
   }

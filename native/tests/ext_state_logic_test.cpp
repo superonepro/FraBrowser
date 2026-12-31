@@ -12,5 +12,10 @@ int main() {
   assert(!ShouldReenable(true, false, true, true));    // una volta/sessione
   assert(!ShouldReenable(true, true, true, false));
   assert(!ShouldReenable(false, false, true, false));
+  assert(ShouldRepairMissing(false, true, true, false));
+  assert(!ShouldRepairMissing(true, true, true, false));
+  assert(!ShouldRepairMissing(false, false, true, false));
+  assert(!ShouldRepairMissing(false, true, false, false));
+  assert(!ShouldRepairMissing(false, true, true, true));
   std::cout << "ext_state_logic_test OK\n";
 }
