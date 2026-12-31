@@ -1,4 +1,4 @@
-// FraBrowser 4.1.1 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 4.1.2 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -56,7 +56,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "zen_layout_logic.h"
 #include "liquid_glass_presenter.h"
 
-const char* const kAppVersion = "4.1.1";
+const char* const kAppVersion = "4.1.2";
 
 namespace {
 
@@ -3059,7 +3059,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.2", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3507,7 +3507,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/4.1.1 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/4.1.2 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -5372,7 +5372,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.1.1 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.1.2 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6638,7 +6638,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.1.1 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.1.2 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -7068,7 +7068,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.1",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.2",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7161,14 +7161,15 @@ bool EnsureRuntimeInstalled(HINSTANCE instance) {
   // creazione vera dell'environment WebView2 e' gia' fallita.
   INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_PROGRESS_CLASS};
   InitCommonControlsEx(&icc);
-  WNDCLASSW wc{};
+  WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
   wc.lpfnWndProc = BootstrapWndProc;
   wc.hInstance = instance;
-  wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+  wc.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  wc.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
   wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
   wc.hbrBackground = CreateSolidBrush(RGB(0x20, 0x21, 0x24));
   wc.lpszClassName = L"FraBrowserBootstrap";
-  RegisterClassW(&wc);
+  RegisterClassExW(&wc);
   const int winW = 440, winH = 170;
   const int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - winW) / 2);
   const int y = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - winH) / 2);
@@ -7592,8 +7593,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-4.1.1.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.1.1.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-4.1.2.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.1.2.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -7627,16 +7628,17 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
           (g_runtimeDetected ? "gia presente " + g_webview2Version
                              : "non rilevato"));
 
-  WNDCLASSW wc{};
+  WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
   // Niente CS_HREDRAW/CS_VREDRAW: ridisegno totale a ogni resize.
   wc.style = 0;
   wc.lpfnWndProc = WndProc;
   wc.hInstance = instance;
-  wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+  wc.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  wc.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
   wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
   wc.hbrBackground = nullptr;  // WM_ERASEBKGND gestito: return 1
   wc.lpszClassName = L"FraBrowserWindow";
-  RegisterClassW(&wc);
+  RegisterClassExW(&wc);
   // WS_CLIPCHILDREN: il paint della chrome non copre mai overlay,
   // controlli e pagina WebView (causa lampeggio 3.0.0).
   const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN |
@@ -7658,6 +7660,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
                            wc.lpszClassName, L"FraBrowser", style, x, y,
                            winW, winH, nullptr, nullptr, instance, nullptr);
   if (!g_hwnd) { CoUninitialize(); return 1; }
+  if (wc.hIcon) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)wc.hIcon);
+  if (wc.hIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wc.hIconSm);
   NativeCreateControls();
   if (NativeGlassAttachFailed()) {
     // Finestra NOREDIRECTION senza DComp = invisibile: mai mostrarla.

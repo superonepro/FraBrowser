@@ -1,4 +1,4 @@
-// FraBrowser 4.1.1 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.1.2 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -2602,7 +2602,7 @@ struct Painter {
         client.right > 0 && client.bottom > 0) {
       int w = (int)client.right, h = (int)client.bottom;
       GdiFlush();  // prima di leggere i bit DIB (testo/linee GDI)
-      // Alpha holes (4.1.1): visual tree topmost sopra i figli HWND;
+      // Alpha holes (4.1.2): visual tree topmost sopra i figli HWND;
       // pagina WebView2 ed EDIT/combo nativi devono restare visibili
       // attraverso fori alpha 0, mai coperti dal vetro.
       std::vector<RECT> holes;
@@ -2957,8 +2957,10 @@ void DrawTextOptical(HDC dc, const std::wstring& text, RECT r, COLORREF c,
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, c);
   HGDIOBJ old = SelectObject(dc, Font(px, weight));
+  int oldExtra = SetTextCharacterExtra(dc, std::max(1, S(0.45)));
   RECT rr = OpticalTextRect(dc, r, px, weight, flags);
   DrawTextW(dc, text.c_str(), -1, &rr, flags);
+  SetTextCharacterExtra(dc, oldExtra);
   SelectObject(dc, old);
   if (MaskActive(dc)) {
     // Copertura glifi opaca nella mask (stesso rect ottico/font):
@@ -2966,8 +2968,10 @@ void DrawTextOptical(HDC dc, const std::wstring& text, RECT r, COLORREF c,
     SetBkMode(g_maskDc, TRANSPARENT);
     SetTextColor(g_maskDc, RGB(255,255,255));
     HGDIOBJ mold = SelectObject(g_maskDc, Font(px, weight));
+    int moldExtra = SetTextCharacterExtra(g_maskDc, std::max(1, S(0.45)));
     RECT mr = rr;
     DrawTextW(g_maskDc, text.c_str(), -1, &mr, flags);
+    SetTextCharacterExtra(g_maskDc, moldExtra);
     SelectObject(g_maskDc, mold);
   }
 }
@@ -2994,7 +2998,9 @@ int TextWidth(HDC dc, const std::wstring& text, int px, int weight) {
   const std::wstring& shown = TrW(text);
   HGDIOBJ old = SelectObject(dc, Font(px, weight));
   SIZE sz{};
+  int oldExtra = SetTextCharacterExtra(dc, std::max(1, S(0.45)));
   GetTextExtentPoint32W(dc, shown.c_str(), (int)shown.size(), &sz);
+  SetTextCharacterExtra(dc, oldExtra);
   SelectObject(dc, old);
   return sz.cx;
 }
@@ -5164,9 +5170,9 @@ void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
   int hh = std::max(S(6), (int)((r.bottom-r.top)*0.46));
   RECT spec{r.left+S(2), r.top+S(1), r.right-S(2), r.top+hh};
   RoundRectAlphaC(dc, spec, std::max(0,radius-S(2)), RGB(255,255,255),
-                  g_pal.light ? 74 : 42);
-  LineC(dc, r.left+radius, r.top+S(1), r.right-radius, r.top+S(1),
-        RGB(255,255,255), 1);
+                  g_pal.light ? 34 : 28);
+  // Niente linea bianca dura sul bordo superiore (feedback 4.1.2):
+  // solo gradiente speculare morbido clippato nella forma.
   // Rifrazione simulata: bordo interno offset verso il basso.
   RECT refr = r; InflateRect(&refr, -S(2), -S(2)); OffsetRect(&refr, 0, S(1));
   RoundRectAlphaC(dc, refr, std::max(0,radius-S(2)), AuroraColor(2), 0,
@@ -5175,7 +5181,7 @@ void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
   // Bordo luminoso esterno.
   RoundRectAlphaC(dc, r, radius, base, 0,
                   g_pal.light ? RGB(255,255,255) : MixColor(g_pal.border, RGB(255,255,255), 0.35),
-                  1, g_pal.light ? 210 : 150);
+                  1, g_pal.light ? 118 : 132);
 }
 void PaintGlassRect(HDC dc, RECT r, int radius, COLORREF base,
                     int alpha = 235) {
@@ -5192,11 +5198,13 @@ void PaintGlassInput(HDC dc, RECT r, int radius, COLORREF base,
   FillRectC(dc, band, editBg);
   // Luce sopra la banda e rifrazione sotto: mai sotto l'EDIT.
   if (band.top > r.top+S(2))
-    FillRectAlphaC(dc, RECT{r.left+radius, r.top+S(1), r.right-radius, band.top},
-                   RGB(255,255,255), g_pal.light ? 58 : 34);
+    RoundRectAlphaC(dc, RECT{r.left+S(3), r.top+S(2), r.right-S(3), band.top},
+                    std::max(0, radius-S(3)), RGB(255,255,255),
+                    g_pal.light ? 22 : 18);
   if (band.bottom < r.bottom-S(2))
-    FillRectAlphaC(dc, RECT{r.left+radius, band.bottom, r.right-radius, r.bottom-S(1)},
-                   AuroraColor(2), g_pal.light ? 26 : 30);
+    RoundRectAlphaC(dc, RECT{r.left+S(3), band.bottom, r.right-S(3), r.bottom-S(2)},
+                    std::max(0, radius-S(3)), AuroraColor(2),
+                    g_pal.light ? 18 : 22);
   RoundRectAlphaC(dc, r, radius, base, 0,
                   focused ? AccentColor() : g_pal.border, focused ? 2 : 1,
                   focused ? 255 : 150);
@@ -5228,8 +5236,8 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
     if (IntersectRect(&in, &sidebar, &dirty)) {
       FillRectAlphaC(dc, in, g_pal.light ? RGB(255,255,255) : g_pal.toolbar,
                      g_pal.light ? 96 : 118);
-      FillRectAlphaC(dc, RECT{in.left, in.top, in.left+S(2), in.bottom},
-                     RGB(255,255,255), g_pal.light ? 90 : 42);
+      FillRectAlphaC(dc, RECT{in.left, in.top, in.left+1, in.bottom},
+                     RGB(255,255,255), g_pal.light ? 34 : 28);
     }
     LineC(dc, sidebar.right - 1, 0, sidebar.right - 1, sidebar.bottom,
           MixColor(g_pal.border, RGB(255,255,255), 0.30), 1);
@@ -8292,7 +8300,7 @@ bool NativeProbeTrueGlass() {
   using namespace nativeui;
   if (!g_trueGlassProbed) {
     g_trueGlassProbed = true;
-    // 4.1.1 EMERGENZA: in 4.1.0 Probe/Attach/Present ok ma UI
+    // 4.1.2 EMERGENZA: in 4.1.0 Probe/Attach/Present ok ma UI
     // invisibile/grigia su Windows reale. Vero glass SOLO opt-in
     // esplicito (--true-glass o FRABROWSER_TRUE_GLASS=1) finche' un
     // frame reale non e' verificato; default = shell opaca
@@ -8306,7 +8314,7 @@ bool NativeProbeTrueGlass() {
     bool forbidden = cmd.find(L"--no-true-glass") != std::wstring::npos;
     if (!requested || forbidden) {
       g_trueGlass = false;
-      LogLine("LiquidGlass vero: disattivato di default (4.1.1, "
+      LogLine("LiquidGlass vero: disattivato di default (4.1.2, "
               "regressione finestra grigia 4.1.0); shell opaca. "
               "Opt-in test: --true-glass");
       return false;

@@ -772,14 +772,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int showCmd) {
     CoUninitialize();
     return ok ? 0 : 1;
   }
-  WNDCLASSW wc{};
+  WNDCLASSEXW wc{sizeof(WNDCLASSEXW)};
   wc.lpfnWndProc = WndProc;
   wc.hInstance = instance;
   wc.lpszClassName = L"FraBrowserSetupWindow";
-  wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
+  wc.hIcon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+  wc.hIconSm = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
   wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
   wc.hbrBackground = CreateSolidBrush(RGB(0x17, 0x18, 0x1c));
-  RegisterClassW(&wc);
+  RegisterClassExW(&wc);
   const DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU |
                        WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME |
                        WS_CLIPCHILDREN; // paint genitore non copre controlli
