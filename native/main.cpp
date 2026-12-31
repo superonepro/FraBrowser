@@ -1,4 +1,4 @@
-// FraBrowser 3.5.12 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 3.5.13 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -50,10 +50,11 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "default_browser.h"
 #include "env_logic.h"
 #include "ext_refresh_logic.h"
+#include "ext_state_logic.h"
 #include "updater_logic.h"
 #include "perf_logic.h"
 
-const char* const kAppVersion = "3.5.12";
+const char* const kAppVersion = "3.5.13";
 
 namespace {
 
@@ -1243,7 +1244,7 @@ DomainStore BuiltinStore() {
 
 // ---------------------------------------------------------------------- URL
 std::string HostOf(const std::string& url) {
-  // Una sola allocazione (3.5.12): indici su url, niente substr auth/host
+  // Una sola allocazione (3.5.13): indici su url, niente substr auth/host
   // intermedi; gira su ogni richiesta web (Shields).
   size_t scheme = url.find("://");
   if (scheme == std::string::npos) return std::string();
@@ -3033,7 +3034,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.12", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.13", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3481,7 +3482,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.12 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/3.5.13 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -3631,7 +3632,7 @@ void StartUpdateCheck(bool manual) {
       tag = TagFromReleaseUrl(res.location);
       if (tag.empty() && !res.error.empty()) lastError = res.error;
     }
-    // Controllo incrociato anti-cache (3.5.12): se il redirect manca
+    // Controllo incrociato anti-cache (3.5.13): se il redirect manca
     // oppure dice una versione <= attuale, leggi anche la pagina
     // release cache-bust/no-cache e prendi il tag numerico piu' alto.
     // Cosi' un latest stale (3.5.9 dopo pubblicazione 3.5.10) non
@@ -4150,6 +4151,7 @@ struct ExtensionItem {
   std::string version;
   std::string source;  // "webstore", "folder" o "" (solo profilo)
   bool enabled = true;
+  bool desiredEnabled = true;
   bool inProfile = false;
   bool hasPopup = false;
   std::string iconPath;     // relativo alla cartella estensione
@@ -4159,6 +4161,11 @@ struct ExtensionItem {
   ComPtr<ICoreWebView2BrowserExtension> ext;
 };
 std::vector<ExtensionItem> g_extensions;
+std::function<void()> g_pendingExtAction;  // toggle/popup dopo lista vera
+std::string g_pendingExtActionId;
+int g_extRefreshGeneration = 0;
+void ToggleExtensionItem(size_t index);
+namespace nativeui { void OpenExtensionAction(size_t index); }
 std::string g_extensionMsg;
 bool g_extensionBusy = false;       // download/conferma/install in corso
 bool g_extensionModalOpen = false;  // MessageBox conferma: pannello resta
@@ -4459,6 +4466,7 @@ struct ExtMetadata {
   std::string folder;   // webstore: relativo "id/versione"; folder: assoluto
   std::string profile;  // "" = principale
   bool hasPopup = false;
+  bool desiredEnabled = true;  // scelta utente; assente in vecchi metadata = attiva
   std::string iconPath;
   std::string popupPath;
   std::string optionsPath;
@@ -4483,6 +4491,7 @@ std::vector<ExtMetadata> LoadExtMetadata() {
     m.folder = e.GetStr("folder");
     m.profile = e.GetStr("profile");
     m.hasPopup = e.GetBool("hasPopup", false);
+    m.desiredEnabled = e.GetBool("desiredEnabled", true);
     m.iconPath = e.GetStr("iconPath");
     m.popupPath = e.GetStr("popupPath");
     m.optionsPath = e.GetStr("optionsPath");
@@ -4511,6 +4520,7 @@ bool SaveExtMetadata(const std::vector<ExtMetadata>& list) {
     e.Set("folder", Json::MakeStr(m.folder));
     e.Set("profile", Json::MakeStr(m.profile));
     e.Set("hasPopup", Json::MakeBool(m.hasPopup));
+    e.Set("desiredEnabled", Json::MakeBool(m.desiredEnabled));
     e.Set("iconPath", Json::MakeStr(m.iconPath));
     e.Set("popupPath", Json::MakeStr(m.popupPath));
     e.Set("optionsPath", Json::MakeStr(m.optionsPath));
@@ -4555,6 +4565,18 @@ void RemoveExtMetadata(const std::string& id, const std::string& profile) {
                             }),
              list.end());
   SaveExtMetadata(list);
+}
+void SetExtDesiredEnabled(const std::string& id,
+                          const std::string& profile, bool enabled) {
+  std::vector<ExtMetadata> list = LoadExtMetadata();
+  bool changed = false;
+  for (ExtMetadata& m : list)
+    if (ToLower(m.id) == ToLower(id) && m.profile == profile) {
+      m.desiredEnabled = enabled;
+      changed = true;
+    }
+  if (changed && !SaveExtMetadata(list))
+    LogLine("Estensioni: salvataggio stato desiderato fallito id=" + id);
 }
 // Cartella assoluta di un metadata Web Store (relativo a Extensions\).
 std::wstring ExtFolderAbs(const ExtMetadata& m) {
@@ -4633,12 +4655,13 @@ void LoadToolbarExtMetadata() {
     item.version = m.version;
     item.source = m.source;
     item.hasPopup = m.hasPopup;
+    item.desiredEnabled = m.desiredEnabled;
     item.iconPath = m.iconPath;
     item.popupPath = m.popupPath;
     item.optionsPath = m.optionsPath;
     item.folderAbs = ExtFolderAbs(m);
     item.inProfile = false;
-    item.enabled = true;  // presunto: verificato alla prima lista vera
+    item.enabled = m.desiredEnabled;  // presunto: verificato alla prima lista vera
     g_extensions.push_back(std::move(item));
   }
 }
@@ -4710,9 +4733,12 @@ void RefreshExtensions() {
   std::vector<ExtMetadata> metadata = LoadExtMetadata();
   // In incognito non mostrare/gestire i metadata del profilo
   // principale: sentinella che non combacia con nessun profilo vero.
+  // Profilo autorevole: quello del contesto solo se abbiamo davvero
+  // il Profile7; altrimenti profilo utente attivo. Prima una scheda
+  // web di altro profilo filtrava metadata del profilo sbagliato.
   std::string profileName =
       ctx.incognito ? "\x01incognito"
-                    : (ctx.hasTab ? ctx.profileName : g_activeWebProfile);
+                    : (ctx.profile ? ctx.profileName : g_activeWebProfile);
   auto metadataItems = [&metadata, &profileName]() {
     std::vector<ExtensionItem> items;
     for (const ExtMetadata& m : metadata) {
@@ -4723,18 +4749,41 @@ void RefreshExtensions() {
       item.version = m.version;
       item.source = m.source;
       item.hasPopup = m.hasPopup;
+      item.desiredEnabled = m.desiredEnabled;
       item.iconPath = m.iconPath;
       item.popupPath = m.popupPath;
       item.optionsPath = m.optionsPath;
       item.folderAbs = ExtFolderAbs(m);
       item.inProfile = false;
-      item.enabled = false;
+      item.enabled = m.desiredEnabled;
       items.push_back(std::move(item));
     }
     return items;
   };
   if (!ctx.profile) {
-    g_extensions = metadataItems();
+    // NON sovrascrivere stato verificato nel profilo con metadata-only:
+    // era il bug "installata ma non nel profilo attivo" dopo Add ok:
+    // un Refresh da Nuova scheda/pannello chiuso azzerava inProfile/ext.
+    std::vector<ExtensionItem> merged = metadataItems();
+    for (ExtensionItem& item : merged)
+      for (const ExtensionItem& old : g_extensions)
+        if (ToLower(old.id) == ToLower(item.id) && old.inProfile) {
+          item.inProfile = true;
+          item.enabled = old.enabled;
+          item.ext = old.ext;
+          if (item.popupPath.empty()) item.popupPath = old.popupPath;
+          if (item.optionsPath.empty()) item.optionsPath = old.optionsPath;
+          if (item.iconPath.empty()) item.iconPath = old.iconPath;
+          item.hasPopup = item.hasPopup || old.hasPopup;
+        }
+    // Estensioni solo-profilo senza metadata restano visibili.
+    for (const ExtensionItem& old : g_extensions) {
+      bool present = false;
+      for (const ExtensionItem& item : merged)
+        if (ToLower(item.id) == ToLower(old.id)) present = true;
+      if (!present && old.inProfile) merged.push_back(old);
+    }
+    g_extensions = std::move(merged);
     if (ctx.incognito) {
       if (g_extensionMsg.empty())
         g_extensionMsg =
@@ -4770,8 +4819,9 @@ void RefreshExtensions() {
     NotifyExtensions();
     return;
   }
+  int generation = ++g_extRefreshGeneration;
   auto* h = MakeHandler<ExtensionListHandler>(
-      [metadata, profileName, keepProfile = ctx.profile](HRESULT hr,
+      [metadata, profileName, generation, keepProfile = ctx.profile](HRESULT hr,
                               ICoreWebView2BrowserExtensionList* list)
           -> HRESULT {
         if (FAILED(hr) || !list)
@@ -4780,6 +4830,12 @@ void RefreshExtensions() {
                   " (motore senza estensioni?)");
         LogLine("Estensioni: callback lista profilo hr=" +
                 WideToUtf8(HrHex(hr)));
+        if (generation != g_extRefreshGeneration ||
+            profileName != g_activeWebProfile) {
+          LogLine("Estensioni: callback lista stale ignorata profilo=" +
+                  profileName);
+          return S_OK;
+        }
         std::vector<ExtensionItem> items;
         if (SUCCEEDED(hr) && list) {
           UINT32 count = 0;
@@ -4791,7 +4847,7 @@ void RefreshExtensions() {
               continue;
             ExtensionItem item;
             LPWSTR p = nullptr;
-            if (SUCCEEDED(ext->get_Id(&p))) item.id = TakeCoString(p);
+            if (SUCCEEDED(ext->get_Id(&p))) item.id = ToLower(TakeCoString(p));
             p = nullptr;
             if (SUCCEEDED(ext->get_Name(&p))) item.name = TakeCoString(p);
             BOOL en = TRUE;
@@ -4803,12 +4859,18 @@ void RefreshExtensions() {
               item.version = m->version;
               item.source = m->source;
               item.hasPopup = m->hasPopup;
+              item.desiredEnabled = m->desiredEnabled;
               item.iconPath = m->iconPath;
               item.popupPath = m->popupPath;
               item.optionsPath = m->optionsPath;
               item.folderAbs = ExtFolderAbs(*m);
               if (item.name.empty()) item.name = m->name;
             }
+            LogLine("Estensioni: profilo id=" + item.id +
+                    " attiva=" + (item.enabled ? "si" : "no") +
+                    " metadata=" +
+                    (FindExtMetadata(metadata, item.id, profileName)
+                         ? "si" : "no"));
             items.push_back(std::move(item));
           }
         }
@@ -4827,21 +4889,22 @@ void RefreshExtensions() {
           item.version = m.version;
           item.source = m.source;
           item.hasPopup = m.hasPopup;
+          item.desiredEnabled = m.desiredEnabled;
           item.iconPath = m.iconPath;
           item.popupPath = m.popupPath;
           item.optionsPath = m.optionsPath;
           item.folderAbs = ExtFolderAbs(m);
           item.inProfile = false;
-          item.enabled = false;
+          item.enabled = m.desiredEnabled;
           items.push_back(std::move(item));
         }
-        // Metadata vecchi senza icona/popup: leggili dal manifest su
-        // disco una volta, cosi' toolbar e popup funzionano anche
-        // per estensioni installate prima della 3.4.6.
+        // Manifest su disco = fonte autorevole per popup/opzioni/icona.
+        // Rileggilo SEMPRE: prima, se iconPath era presente ma
+        // popupPath vuoto/stale, il controllo saltava la rilettura e
+        // il click diceva "nessun popup" anche con default_popup vero.
+        bool metadataRepaired = false;
         for (ExtensionItem& item : items) {
-          if (item.folderAbs.empty() ||
-              (!item.iconPath.empty() && !item.popupPath.empty()))
-            continue;
+          if (item.folderAbs.empty()) continue;
           std::string manifestText;
           if (!ReadFileBytes(item.folderAbs + L"\\manifest.json",
                              manifestText) ||
@@ -4857,17 +4920,88 @@ void RefreshExtensions() {
             return ReadFileBytes(item.folderAbs + L"\\" + rel, out) &&
                    out.size() <= 1024 * 1024;
           };
-          if (!ParseManifest(manifestText, readFile, info, err)) continue;
-          if (item.iconPath.empty()) item.iconPath = info.iconPath;
-          if (item.popupPath.empty()) item.popupPath = info.popupPath;
-          if (item.optionsPath.empty()) item.optionsPath = info.optionsPath;
-          item.hasPopup = item.hasPopup || info.hasPopup;
-          if (item.version.empty()) item.version = info.version;
+          if (!ParseManifest(manifestText, readFile, info, err)) {
+            LogLine("Estensioni: manifest non riletto id=" + item.id +
+                    " errore=" + err);
+            continue;
+          }
+          if (item.iconPath != info.iconPath ||
+              item.popupPath != info.popupPath ||
+              item.optionsPath != info.optionsPath ||
+              item.hasPopup != info.hasPopup)
+            metadataRepaired = true;
+          item.iconPath = info.iconPath;
+          item.popupPath = info.popupPath;
+          item.optionsPath = info.optionsPath;
+          item.hasPopup = info.hasPopup;
+          if (!info.version.empty()) item.version = info.version;
+          LogLine("Estensioni: manifest id=" + item.id +
+                  " popup=" + (item.popupPath.empty() ? std::string("(nessuno)") : item.popupPath) +
+                  " opzioni=" + (item.optionsPath.empty() ? std::string("(nessuna)") : item.optionsPath) +
+                  " attiva=" + (item.enabled ? "si" : "no") +
+                  " desiderata=" + (item.desiredEnabled ? "si" : "no"));
+        }
+        if (metadataRepaired) {
+          std::vector<ExtMetadata> repaired = metadata;
+          for (ExtMetadata& m : repaired) {
+            if (m.profile != profileName) continue;
+            for (const ExtensionItem& item : items)
+              if (ToLower(item.id) == ToLower(m.id)) {
+                m.iconPath = item.iconPath;
+                m.popupPath = item.popupPath;
+                m.optionsPath = item.optionsPath;
+                m.hasPopup = item.hasPopup;
+                if (!item.version.empty()) m.version = item.version;
+              }
+          }
+          if (SaveExtMetadata(repaired))
+            LogLine("Estensioni: metadata popup/opzioni riparati da manifest");
+        }
+        // Se WebView2/profilo l'ha disattivata da solo ma l'utente non
+        // l'aveva disattivata, riattivala una volta per sessione. La
+        // scelta esplicita Disattiva salva desiredEnabled=false e
+        // viene rispettata.
+        static std::unordered_set<std::string> reenableTried;
+        for (ExtensionItem& item : items) {
+          std::string key = profileName + "/" + ToLower(item.id);
+          if (!fbextstate::ShouldReenable(item.inProfile, item.enabled,
+                                           item.desiredEnabled,
+                                           reenableTried.count(key) != 0) ||
+              !item.ext)
+            continue;
+          reenableTried.insert(key);
+          LogLine("Estensioni: riattivazione automatica id=" + item.id +
+                  " (disattivata nel profilo, desiderata attiva)");
+          ComPtr<ICoreWebView2BrowserExtension> keep = item.ext;
+          std::string id = item.id;
+          auto* eh = MakeHandler<ExtensionEnableHandler>(
+              [id](HRESULT hr) -> HRESULT {
+                LogLine("Estensioni: riattivazione id=" + id + " hr=" +
+                        WideToUtf8(HrHex(hr)));
+                if (SUCCEEDED(hr)) {
+                  SetExtMsg("Estensione riattivata automaticamente.");
+                  RefreshExtensions();
+                }
+                return S_OK;
+              });
+          HRESULT ehr = keep->Enable(TRUE, eh);
+          ReleaseHandler(eh);
+          if (FAILED(ehr))
+            LogLine("Estensioni: Enable sincrono fallito id=" + id +
+                    " hr=" + WideToUtf8(HrHex(ehr)));
         }
         LogLine("Estensioni: lista profilo aggiornata, " +
                 std::to_string(items.size()) + " voci");
         g_extensions = std::move(items);
         NotifyExtensions();
+        if (g_pendingExtAction) {
+          auto pending = std::move(g_pendingExtAction);
+          std::string pendingId = g_pendingExtActionId;
+          g_pendingExtAction = nullptr;
+          g_pendingExtActionId.clear();
+          LogLine("Estensioni: eseguo azione pendente id=" + pendingId);
+          pending();
+        }
         return S_OK;
       });
   LogLine("Estensioni: richiesta lista profilo");
@@ -5010,6 +5144,9 @@ bool ParseManifest(
   if (info.optionsPath.empty() && sidePanel &&
       sidePanel->type == Json::Obj)
     info.optionsPath = sidePanel->GetStr("default_path");
+  info.iconPath = fbextstate::NormalizeManifestPath(info.iconPath);
+  info.popupPath = fbextstate::NormalizeManifestPath(info.popupPath);
+  info.optionsPath = fbextstate::NormalizeManifestPath(info.optionsPath);
   info.hasPopup = !info.popupPath.empty() || !info.optionsPath.empty();
   std::string key = root.GetStr("key");
   if (!key.empty()) {
@@ -5050,7 +5187,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.12 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.13 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -5617,6 +5754,7 @@ void AddExtJobToProfile(ExtJob* job) {
           meta.folder = job->finalFolderRel;
           meta.profile = job->profileName;
           meta.hasPopup = job->info.hasPopup;
+          meta.desiredEnabled = job->wasEnabled;
           meta.iconPath = job->info.iconPath;
           meta.popupPath = job->info.popupPath;
           meta.optionsPath = job->info.optionsPath;
@@ -5917,6 +6055,7 @@ void AddExtensionFromFolderWithContext(const std::wstring& folder,
             meta.folder = WideToUtf8(folder);
             meta.profile = profileName;
             meta.hasPopup = info.hasPopup;
+            meta.desiredEnabled = true;
             meta.iconPath = info.iconPath;
             meta.popupPath = info.popupPath;
             meta.optionsPath = info.optionsPath;
@@ -5966,13 +6105,26 @@ void AddExtensionFromFolder(const std::wstring& folder) {
 void ToggleExtensionItem(size_t index) {
   if (index >= g_extensions.size()) return;
   ExtensionItem item = g_extensions[index];
-  if (!item.ext) {
+  if (!item.ext || !item.inProfile) {
+    std::string wantId = ToLower(item.id);
+    g_pendingExtActionId = wantId;
+    g_pendingExtAction = [wantId]() {
+      for (size_t i = 0; i < g_extensions.size(); ++i)
+        if (ToLower(g_extensions[i].id) == wantId) {
+          if (g_extensions[i].ext && g_extensions[i].inProfile)
+            ToggleExtensionItem(i);
+          else
+            SetExtMsg("Estensione non trovata nel profilo attivo dopo "
+                      "la verifica: controlla log/diagnostica.");
+          return;
+        }
+      SetExtMsg("Estensione non trovata dopo la verifica profilo.");
+    };
     SetExtMsg("Preparazione profilo estensioni…");
     WithExtProfile(g_activeWebProfile, [](ExtContext ready) {
-      if (ready.profile) {
-        SetExtMsg("Profilo pronto: premi di nuovo Attiva/Disattiva.");
-        RefreshExtensions();
-      } else {
+      if (ready.profile) RefreshExtensions();
+      else {
+        g_pendingExtAction = nullptr;
         SetExtMsg("Profilo estensioni non disponibile: riprova.");
         ToastToUi("Estensione non modificata", g_extensionMsg);
       }
@@ -5980,11 +6132,16 @@ void ToggleExtensionItem(size_t index) {
     return;
   }
   bool target = !item.enabled;
+  std::string profileName = g_activeWebProfile;
   auto* h = MakeHandler<ExtensionEnableHandler>(
-      [target](HRESULT hr) -> HRESULT {
-        if (SUCCEEDED(hr))
+      [target, item, profileName](HRESULT hr) -> HRESULT {
+        if (SUCCEEDED(hr)) {
+          SetExtDesiredEnabled(item.id, profileName, target);
+          LogLine("Estensioni: scelta utente id=" + item.id +
+                  " desiderata=" + (target ? "attiva" : "disattivata"));
           SetExtMsg(target ? "Estensione attivata."
                            : "Estensione disattivata.");
+        }
         else {
           SetExtMsg(std::string(target ? "Attivazione fallita (HRESULT "
                                        : "Disattivazione fallita (HRESULT ") +
@@ -6290,7 +6447,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.12 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/3.5.13 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -6720,7 +6877,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.12",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.13",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7044,7 +7201,7 @@ void EnsureEnvironment(const char* reason) {
           (g_envPrewarmed ? " (prewarm)" : ""));
   StartEnvironment(0);
 }
-// Prewarm intelligente (3.5.6, ritardo 400 ms dalla 3.5.12): crea SOLO l'environment (processo
+// Prewarm intelligente (3.5.6, ritardo 400 ms dalla 3.5.13): crea SOLO l'environment (processo
 // browser WebView2), nessun controller/renderer e nessuna pagina.
 // La prima navigazione salta cosi' la parte piu' lenta (spawn del
 // processo motore + apertura profilo/cookie) pagando solo controller
@@ -7244,8 +7401,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.12.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.12.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.13.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.13.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

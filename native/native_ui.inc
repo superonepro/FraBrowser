@@ -9078,18 +9078,53 @@ void OpenExtensionAction(size_t index) {
   if (index >= g_extensions.size()) return;
   ExtensionItem item = g_extensions[index];
   std::string name = item.name.empty() ? item.id : item.name;
-  if (!item.inProfile) {
-    g_extShowResults = false;
-    SetPanel(PanelKind::Extensions);
-    RefreshExtensions();
-    SetExtMsg(name +
-              " risulta installata ma non nel profilo attivo: " +
-              ExtDiagnosticsText());
-    ShowInfoToast("Estensione non attiva", g_extensionMsg);
-    InvalidateOverlay();
+  if (!item.inProfile || !item.ext) {
+    // Stato metadata-only non prova assenza dal profilo: verifica con
+    // lista vera e riprova popup da sola, niente errore prematuro/loop.
+    std::string wantId = ToLower(item.id);
+    g_pendingExtActionId = wantId;
+    g_pendingExtAction = [wantId]() {
+      for (size_t i = 0; i < g_extensions.size(); ++i)
+        if (ToLower(g_extensions[i].id) == wantId) {
+          if (g_extensions[i].inProfile && g_extensions[i].ext)
+            OpenExtensionAction(i);
+          else {
+            g_extShowResults = false;
+            SetPanel(PanelKind::Extensions);
+            SetExtMsg("Estensione non trovata nel profilo attivo dopo "
+                      "la verifica: " + ExtDiagnosticsText());
+            ShowInfoToast("Estensione non attiva", g_extensionMsg);
+          }
+          return;
+        }
+    };
+    ShowInfoToast(name, "Verifico profilo e popup…");
+    WithExtProfile(g_activeWebProfile, [](ExtContext ready) {
+      if (ready.profile) RefreshExtensions();
+      else {
+        g_pendingExtAction = nullptr;
+        SetExtMsg("Profilo estensioni non disponibile: riprova.");
+        ShowInfoToast("Estensione non attiva", g_extensionMsg);
+      }
+    });
     return;
   }
   if (!item.enabled) {
+    if (item.desiredEnabled) {
+      std::string wantId = ToLower(item.id);
+      g_pendingExtActionId = wantId;
+      g_pendingExtAction = [wantId]() {
+        for (size_t i = 0; i < g_extensions.size(); ++i)
+          if (ToLower(g_extensions[i].id) == wantId &&
+              g_extensions[i].enabled) {
+            OpenExtensionAction(i);
+            return;
+          }
+      };
+      ShowInfoToast(name, "La riattivo e apro il popup…");
+      ToggleExtensionItem(index);
+      return;
+    }
     ShowInfoToast(name, "Estensione disattivata: attivala dal pannello.");
     g_extShowResults = false;
     SetPanel(PanelKind::Extensions);

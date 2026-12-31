@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.12 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 3.5.13 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -20,6 +20,14 @@ def embed(name, path):
 def ensure_font_assets():
     # Nel repo (snapshot UTF-8) i font viaggiano in .b64; in locale
     # vengono decodificati una volta in assets/*.ttf.
+    for rel in ('frabrowser.ico', 'assets/FraBrowser-logo.png'):
+        target = os.path.join(NATIVE, rel)
+        if not os.path.exists(target) and os.path.exists(target + '.b64'):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target + '.b64', 'rb') as f:
+                data = base64.b64decode(f.read())
+            with open(target, 'wb') as f:
+                f.write(data)
     for name in ('Poppins-Regular', 'Poppins-Medium'):
         ttf = os.path.join(NATIVE, 'assets', name + '.ttf')
         b64 = ttf + '.b64'
@@ -69,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.12 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 3.5.13 (UI nativa moderna + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -78,6 +86,18 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 3.5.13: estensioni/popup/stato riparati + nuovo logo.
+- Manifest riletto sempre: popup/opzioni/icona da action,
+  browser_action o page_action (MV3/MV2), percorsi normalizzati;
+  metadata vecchi riparati e salvati.
+- Stato verificato nel profilo non piu sovrascritto da metadata-only
+  (bug "installata ma non nel profilo attivo" dopo Add riuscito).
+- Toggle/popup da stato non verificato: preparazione profilo,
+  lista vera e azione riprovata da sola, niente loop "premi di nuovo".
+- Scelta Attiva/Disattiva persistente (desiredEnabled): se WebView2
+  disattiva da solo un'estensione desiderata attiva, FraBrowser la
+  riattiva una volta per sessione; disattivazione esplicita rispettata.
+- Nuovo logo FraBrowser in exe, Setup, collegamenti e taskbar.
 Novita 3.5.12: piu' veloce davvero (niente "100x": misure oneste).
 - Dal log reale: avvio caldo finestra visibile 152 ms, paint chrome
   ~11 ms, primo paint overlay 78,6 ms. Colli trovati nel codice:
