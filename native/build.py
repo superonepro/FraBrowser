@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.0.0 (UI Zen-like nativa + WebView2)
+    leggimi = r"""FraBrowser 4.0.1 (Liquid Glass chiaro + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,32 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.0.1: Liquid Glass chiaro azzurro/bianco (riferimento
+approvato) + testo allineato + barra nera sparita.
+- Tema chiaro applicato una volta per profilo (migrazione
+  esplicita, dati/cookie intatti; tema personalizzato rispettato).
+  Dopo, la scelta tema in Impostazioni resta sempre tua.
+- Barra nera nella sidebar corretta alla causa: il campo
+  indirizzi EDIT aveva sfondo diverso dalla pillola glass e
+  appariva come rettangolo nero. Ora sfondo EDIT identico alla
+  banda centrale della pillola, focus cambia solo il bordo,
+  placeholder disegnato e leggibile.
+- Testo allineato ovunque: centratura ottica con metriche
+  Poppins reali (prima il box riga GDI 1.5-1.76em spostava/
+  tagliava il testo in sidebar, caption, Nuova scheda,
+  Impostazioni, menu/pannelli/find/toast/modali).
+- Liquid Glass ovunque: aurora azzurra/violetta/ciano morbida
+  dietro superfici traslucide, highlight speculare superiore,
+  bordo luminoso, rifrazione simulata con highlight offset,
+  ombre morbide, raggi ampi. Sidebar piu sottile (232/64 px),
+  card contenuto raggio 20, split come due card glass.
+- Nuova scheda stile riferimento: ora grande, data, ricerca
+  pillola con motore, scorciatoie card bianche, widget reali
+  calendario mese corrente e timer focus 25 minuti
+  (Start/Pausa/Reset, toast a fine timer).
+- Onesto sul vetro: DWM acrylic richiesto, ma paint GDI opaco:
+  Liquid Glass simulato a strati traslucidi, non trasparenza
+  vera sul desktop. Nessun pannello AI/ChatGPT aggiunto.
 Novita 4.0.0: rivoluzione UI stile Zen.
 - Sidebar verticale sinistra glass: schede verticali con scroll,
   navigazione e barra indirizzi nella sidebar, preferiti verticali,

@@ -1,5 +1,5 @@
 #pragma once
-// Geometria pura della shell Zen-like 4.0.0. Una sola fonte per
+// Geometria pura della shell Zen-like 4.0.1. Una sola fonte per
 // paint, hit-test, controlli nativi, overlay e bounds WebView2.
 // Nessuna dipendenza Win32: testabile su Linux.
 #include <algorithm>
@@ -54,7 +54,7 @@ inline Layout Compute(int clientW, int clientH, double scale,
   if (scale <= 0) scale = 1.0;
   z.client = RectI{0, 0, clientW, clientH};
   z.fullscreen = fullscreen;
-  z.radius = Scale(scale, 14);
+  z.radius = Scale(scale, 20);
   if (fullscreen) {
     z.content = z.client;
     z.radius = 0;
@@ -64,15 +64,15 @@ inline Layout Compute(int clientW, int clientH, double scale,
   // Sotto ~860px logici la sidebar estesa mangerebbe la pagina:
   // compatta automatica, senza perdere controlli (icone + menu).
   z.compact = compactSetting || clientW < Scale(scale, 860);
-  int sidebarW = Scale(scale, z.compact ? 68 : 264);
+  int sidebarW = Scale(scale, z.compact ? 64 : 232);
   // Finestra piccolissima: lascia sempre almeno 240px logici alla card.
   int minContent = Scale(scale, 240);
   if (clientW - sidebarW - Scale(scale, 20) < minContent)
     sidebarW = std::max(Scale(scale, 56), clientW - minContent - Scale(scale, 20));
   z.sidebar = RectI{0, 0, sidebarW, clientH};
 
-  int gap = Scale(scale, 10);
-  int top = Scale(scale, 48);  // caption/drag sopra la card flottante
+  int gap = Scale(scale, 12);
+  int top = Scale(scale, 44);  // caption/drag sopra la card flottante
   z.caption = RectI{sidebarW, 0, clientW, top};
   z.content = RectI{sidebarW + gap, top, std::max(sidebarW + gap, clientW - gap),
                     std::max(top, clientH - gap)};
