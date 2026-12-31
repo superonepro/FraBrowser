@@ -1,4 +1,4 @@
-// FraBrowser 4.0.1 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.0.2 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -46,7 +46,7 @@ struct UiTab {
   bool suspendSent = false;
   int64_t blocked = 0;
   int64_t lastActive = 0;
-  double animW = 0;     // altezza animata px (schede verticali 4.0.1)
+  double animW = 0;     // altezza animata px (schede verticali 4.0.2)
   double targetW = 38;
   RECT rect{};
   RECT closeRect{};
@@ -281,13 +281,18 @@ const ShortcutItem kDefaultShortcuts[] = {
 };
 
 // ------------------------------------------------------------ utilita' UI
-double Dpi() { return DpiScale(); }
+double Dpi() {
+  // 4.0.2: scala UI +8% sopra il DPI reale. Valerio percepiva tutto
+  // piccolo/pixelato: geometria, font e icone vettoriali crescono
+  // insieme (hit e paint condividono S()), niente bitmap stretch.
+  return DpiScale() * 1.08;
+}
 int S(double v) { return (int)std::lround(v * Dpi()); }
 // 3.5.2: schede con respiro sopra (feedback: troppo strette contro
 // il "soffitto"): strip 44px, scheda alta 36px con 8px di padding
 // superiore, toolbar 42px, omnibox 30px.
 int TabStripH() { return S(44); }  // striscia caption/drag sopra la card
-int ToolbarH() { return 0; }       // toolbar orizzontale rimossa (4.0.1)
+int ToolbarH() { return 0; }       // toolbar orizzontale rimossa (4.0.2)
 int CaptionButtonW() { return S(44); }
 int64_t TickMs() { return (int64_t)GetTickCount64(); }
 uint64_t HashMix64(uint64_t h, uint64_t v) {
@@ -470,7 +475,7 @@ void RefreshPalette() {
     return;
   }
   if (g_pal.light) {
-    // Liquid Glass chiaro azzurro/bianco (riferimento Valerio 4.0.1):
+    // Liquid Glass chiaro azzurro/bianco (riferimento Valerio 4.0.2):
     // shell azzurro chiarissimo, card bianche, testo scuro minimale.
     g_pal.strip = RGB(0xdc, 0xec, 0xff);
     g_pal.toolbar = RGB(0xf4, 0xf9, 0xff);
@@ -511,7 +516,7 @@ void RefreshPalette() {
     g_pal.ntBg2 = RGB(0x20, 0x21, 0x24);
   }
 }
-// Colore opaco centrale Liquid Glass (4.0.1, fix barra nera screenshot
+// Colore opaco centrale Liquid Glass (4.0.2, fix barra nera screenshot
 // Valerio): l'EDIT Win32 e' un rettangolo opaco; se il suo bg e' pill
 // #202124 mentre la pillola glass sopra la sidebar risulta #35363a,
 // si vede una barra nera. Pillola e EDIT condividono ORA questo colore
@@ -560,8 +565,9 @@ bool EnsureEmbeddedPoppins() {
   state = (regular && medium && added > 0 && addedMedium > 0) ? 1 : 0;
   return state == 1;
 }
+std::map<std::pair<int,int>, TEXTMETRICW> g_fontMetricsCache;
 HFONT Font(int px, int weight = FW_NORMAL) {
-  int scaled = std::max(8, S(px));
+  int scaled = std::max(8, S(px <= 14 ? px + 1 : px));
   auto key = std::make_pair(scaled, weight);
   auto it = g_fonts.find(key);
   if (it != g_fonts.end()) return it->second;
@@ -596,6 +602,7 @@ HFONT Font(int px, int weight = FW_NORMAL) {
 void ClearFonts() {
   for (auto& kv : g_fonts) DeleteObject(kv.second);
   g_fonts.clear();
+  g_fontMetricsCache.clear();
 }
 // 3.4.5: font dedicato e inequivocabile per omnibox e ricerca Nuova
 // scheda. Niente famiglia Variable e niente dipendenza dalla cache
@@ -604,7 +611,7 @@ void ClearFonts() {
 HFONT EditBarFont() {
   static HFONT cached = nullptr;
   static int cachedPx = 0;
-  int px = std::max(14, S(14));
+  int px = std::max(15, S(15));
   if (cached && cachedPx == px) return cached;
   if (cached) DeleteObject(cached);
   cached = CreateFontW(-px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -1867,7 +1874,7 @@ UiTab* CreateUiTab(const std::string& url, bool lazy, bool activateIt,
     placeholder.kind = TabKind::NewTab;
     placeholder.title = "Profilo bloccato";
     placeholder.profile = ActiveWebProfileName();
-    placeholder.animW = S(38);
+    placeholder.animW = fbzen::TabHeight(Dpi());
     placeholder.lastActive = TickMs();
     g_uiTabs.push_back(std::move(placeholder));
     if (activateIt) ActivateUiTab(g_uiTabs.back().id);
@@ -1887,7 +1894,7 @@ UiTab* CreateUiTab(const std::string& url, bool lazy, bool activateIt,
   t.lastActive = TickMs();
   // Prima scheda (avvio): larghezza piena subito, niente animazione
   // con repaint chrome a 60fps mentre la finestra sta nascendo.
-  t.animW = (ReducedMotion() || g_uiTabs.empty()) ? S(38) : 0;
+  t.animW = (ReducedMotion() || g_uiTabs.empty()) ? fbzen::TabHeight(Dpi()) : 0;
   if (url.empty() || IsNewTabUrl(url)) {
     t.kind = TabKind::NewTab;
     t.url = "";
@@ -1921,7 +1928,7 @@ void OpenSettingsTab() {
   t.url = "frabrowser://settings";
   t.title = "Impostazioni";
   t.lastActive = TickMs();
-  t.animW = ReducedMotion() ? S(38) : 0;
+  t.animW = ReducedMotion() ? fbzen::TabHeight(Dpi()) : 0;
   g_uiTabs.push_back(std::move(t));
   ActivateUiTab(g_uiTabs.back().id);
   KickAnim();
@@ -2351,14 +2358,17 @@ bool EnsureGdiplus() {
 Gdiplus::Graphics* g_paintGraphics = nullptr;
 HDC g_paintGraphicsDc = nullptr;
 void ConfigureGraphics(Gdiplus::Graphics* g) {
-  g->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  g->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+  // 4.0.2 hi-DPI nitido: AA alta qualita', pixel offset HQ,
+  // compositing/interpolazione HQ (favicon/icone bicubiche). Costo
+  // contenuto dai dirty rect; niente supersampling 2x dell'intera
+  // chrome (4x pixel su aurora/gradienti, ClearType perso e rischio
+  // disallineamento cache Nuova scheda su PC debole).
+  g->SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+  g->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
   g->SetCompositingMode(Gdiplus::CompositingModeSourceOver);
-  // 3.5.12: compositing/interpolazione HighQuality costavano su GPU
-  // software a ogni forma alpha; AA delle forme resta (SmoothingMode),
-  // favicon/icone scalano in bilineare (16-20px: differenza invisibile).
-  g->SetCompositingQuality(Gdiplus::CompositingQualityHighSpeed);
-  g->SetInterpolationMode(Gdiplus::InterpolationModeBilinear);
+  g->SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+  g->SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+  g->SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 }
 struct ShapeGraphics {
   Gdiplus::Graphics* g = nullptr;
@@ -2656,7 +2666,7 @@ void EllipseOutlineC(HDC dc, RECT r, COLORREF c, int w = 1) {
   rf.Inflate(-width / 2.0f, -width / 2.0f);
   sg.g->DrawEllipse(&pen, rf);
 }
-// Allineamento ottico testo (4.0.1). Causa radice del feedback
+// Allineamento ottico testo (4.0.2). Causa radice del feedback
 // "testo tutto messo male": Poppins ha metriche verticali enormi
 // (ascender 1.05em, descender 0.35em, winAscent/Descent 1.135/0.627em),
 // quindi la line-box GDI e' ~1.5-1.76em. DrawText DT_VCENTER centra
@@ -2666,7 +2676,7 @@ void EllipseOutlineC(HDC dc, RECT r, COLORREF c, int w = 1) {
 // una volta sola per TUTTI i call-site: rect espanso alla line-box
 // reale se troppo basso + shift ottico proporzionale all'em.
 TEXTMETRICW FontMetricsFor(HDC dc, int px, int weight) {
-  static std::map<std::pair<int,int>, TEXTMETRICW> cache;
+  auto& cache = g_fontMetricsCache;
   auto key = std::make_pair(S(px), weight);
   auto it = cache.find(key);
   if (it != cache.end()) return it->second;
@@ -2687,13 +2697,16 @@ RECT OpticalTextRect(HDC dc, RECT r, int px, int weight, UINT flags) {
       r.top -= grow / 2;
       r.bottom += grow - grow / 2;
     }
-    int shift = std::max(1, (int)std::lround(em * 0.05));
-    r.top -= shift; r.bottom -= shift;
+    // 4.0.2 feedback reale: testo troppo appiccicato sopra. La
+    // correzione 4.0.2 alzava ancora di 0.05em; ora baseline ottica
+    // piu' bassa di 0.09em (delta visibile ~0.14em) in ogni rect.
+    int shift = std::max(1, (int)std::lround(em * 0.09));
+    r.top += shift; r.bottom += shift;
   } else if (flags & DT_WORDBREAK) {
     // DT_TOP: compensa internal leading cosi' il padding dichiarato
     // dai call-site e' quello visibile sopra le maiuscole.
     int shift = std::min((int)tm.tmInternalLeading / 2,
-                         (int)std::lround(em * 0.22));
+                         (int)std::lround(em * 0.08));
     r.top -= shift; r.bottom -= shift;
   }
   return r;
@@ -3656,18 +3669,18 @@ void LayoutTabRects() {
       if (t.id == g_activeUiId) {
         int viewH = z.tabsViewport.Height();
         if (y < g_tabScroll) g_tabScroll = y;
-        else if (y + S(38) > g_tabScroll + viewH)
-          g_tabScroll = y + S(38) - viewH;
+        else if (y + fbzen::TabHeight(Dpi()) > g_tabScroll + viewH)
+          g_tabScroll = y + fbzen::TabHeight(Dpi()) - viewH;
         g_tabScroll = fbzen::ClampTabScroll(
             (int)std::lround(g_tabScroll), count, z, Dpi());
         break;
       }
-      y += S(38) + fbzen::TabGap(Dpi());
+      y += fbzen::TabHeight(Dpi()) + fbzen::TabGap(Dpi());
     }
   }
   double y = z.tabsViewport.top - g_tabScroll;
   for (auto& t : g_uiTabs) {
-    t.targetW = t.closing ? 0 : S(38);
+    t.targetW = t.closing ? 0 : fbzen::TabHeight(Dpi());
     if (ReducedMotion()) t.animW = t.targetW;
     int h = (int)std::lround(t.animW);
     t.rect = RECT{z.tabsViewport.left, (int)std::lround(y),
@@ -3723,29 +3736,29 @@ ToolbarGeom GetToolbarGeom() {
   g.extIndices = ToolbarExtIndices();
   if (z.compact) {
     int cx = (header.left + header.right) / 2;
-    g.sidebarToggle = RECT{cx - S(19), header.top, cx + S(19),
-                           header.top + S(38)};
+    g.sidebarToggle = RECT{cx - S(21), header.top, cx + S(21),
+                           header.top + S(42)};
     RECT* navBtns[] = {&g.back, &g.fwd, &g.reload, &g.home};
     for (int i = 0; i < 4; ++i) {
-      int top = nav.top + i * S(39);
-      *navBtns[i] = RECT{nav.left, top, nav.right, top + S(38)};
+      int top = nav.top + i * S(48);
+      *navBtns[i] = RECT{nav.left, top, nav.right, top + S(42)};
     }
     g.lock = g.star = RECT{};
     // Fondo compatto: Shields, puzzle estensioni, download, menu.
     // Cronologia/preferiti/profilo restano nel menu (voci esistenti).
     RECT* util[] = {&g.shield, &g.extPuzzle, &g.downloads, &g.menu};
     for (int i = 0; i < 4; ++i) {
-      int top = bottom.top + i * S(39);
+      int top = bottom.top + i * S(46);
       *util[i] = RECT{bottom.left, top, bottom.right,
-                      std::min((long)bottom.bottom, (long)(top + S(38)))};
+                      std::min((long)bottom.bottom, (long)(top + S(42)))};
     }
     g.history = g.bookmarks = g.profile = RECT{};
     return g;
   }
-  g.profile = RECT{header.left, header.top, header.left + S(38),
-                   header.top + S(38)};
-  g.sidebarToggle = RECT{header.right - S(38), header.top, header.right,
-                         header.top + S(38)};
+  g.profile = RECT{header.left, header.top, header.left + S(42),
+                   header.top + S(42)};
+  g.sidebarToggle = RECT{header.right - S(42), header.top, header.right,
+                         header.top + S(42)};
   {
     int gap = S(6);
     int w = (nav.right - nav.left - gap * 3) / 4;
@@ -3762,21 +3775,21 @@ ToolbarGeom GetToolbarGeom() {
   // Fondo sidebar: riga estensioni + riga utility.
   {
     int x = bottom.left;
-    int size = S(38), gap = S(6);
+    int size = S(42), gap = S(7);
     for (size_t i = 0; i < g.extIndices.size(); ++i) {
       g.extIcons.push_back(RECT{x, bottom.top, x + size, bottom.top + size});
       x += size + gap;
     }
     if (!g_extensions.empty() && !g_profileLocked)
       g.extPuzzle = RECT{x, bottom.top, x + size, bottom.top + size};
-    int y = bottom.top + S(48);
+    int y = bottom.top + S(54);
     int w = (bottom.right - bottom.left - gap * 4) / 5;
     RECT* util[] = {&g.shield, &g.history, &g.bookmarks, &g.downloads,
                     &g.menu};
     for (int i = 0; i < 5; ++i) {
       int left = bottom.left + i * (w + gap);
       *util[i] = RECT{left, y, left + w,
-                      std::min((long)bottom.bottom, (long)(y + S(40)))};
+                      std::min((long)bottom.bottom, (long)(y + S(44)))};
     }
   }
   return g;
@@ -4111,7 +4124,7 @@ ReportLayout GetReportLayout() {
 }
 RECT ReportButtonRect() {
   RECT content = ContentRectClient();
-  int w = S(150), h = S(36);
+  int w = S(164), h = S(42);
   return RECT{content.left + S(20), content.bottom - S(20) - h,
               content.left + S(20) + w, content.bottom - S(20)};
 }
@@ -4122,16 +4135,16 @@ RECT ModalExtraRect() {
 }
 RECT CustomizeButtonRect() {
   RECT content = ContentRectClient();
-  int w = S(132), h = S(36);
+  int w = S(146), h = S(42);
   return RECT{content.right - S(20) - w, content.bottom - S(20) - h,
               content.right - S(20), content.bottom - S(20)};
 }
 RECT NewTabSearchRect() {
   RECT content = ContentRectClient();
-  int w = std::min(S(560), (int)(content.right - content.left - S(32)));
+  int w = std::min(S(620), (int)(content.right - content.left - S(40)));
   int cx = (content.left + content.right) / 2;
   int cy = content.top + (content.bottom - content.top) / 2 + S(10);
-  return RECT{cx - w / 2, cy - S(22), cx + w / 2, cy + S(22)};
+  return RECT{cx - w / 2, cy - S(26), cx + w / 2, cy + S(26)};
 }
 
 // Impostazioni: layout deterministico condiviso da paint/controlli/hit.
@@ -4394,9 +4407,9 @@ RECT CenteredEditRect(RECT r) {
   // pillola, deterministici) che da' focus al campo.
   int height = std::max(1L, r.bottom - r.top);
   int line = std::min(height, EditLineHeightPx());
-  // Shift ottico -1px: la line-box Poppins e' piu' alta del corpo
-  // visibile, senza correzione il testo EDIT sembra basso nella pillola.
-  int top = r.top + (height - line) / 2 - S(1);
+  // 4.0.2: testo EDIT troppo alto nella pillola: striscia abbassata
+  // di 2px logici (prima -1), stessa baseline ottica del testo paint.
+  int top = r.top + (height - line) / 2 + S(2);
   return RECT{r.left, top, r.right, top + line};
 }
 void ApplyEditFormattingRect(HWND h, RECT r) {
@@ -4818,7 +4831,7 @@ void PaintCaptionButtons(HDC dc) {
     (void)tips;
   }
 }
-// Liquid Glass simulato (4.0.1): DWM acrylic e' richiesto, ma il
+// Liquid Glass simulato (4.0.2): DWM acrylic e' richiesto, ma il
 // backbuffer GDI e' opaco, quindi niente vera trasparenza desktop.
 // Simulazione dichiarata: aurora colorata morbida dietro superfici
 // traslucide, gradiente, highlight speculare superiore, bordo
@@ -4917,9 +4930,8 @@ void PaintGlassInput(HDC dc, RECT r, int radius, COLORREF base,
                      bool focused) {
   COLORREF editBg = LiquidEditColor(base);
   PaintLiquidGlass(dc, r, radius, base, 238, true);
-  int line = std::min((int)(r.bottom-r.top)-S(4), EditLineHeightPx());
-  int cy = (r.top+r.bottom)/2;
-  RECT band{r.left+S(3), cy-line/2-S(1), r.right-S(3), cy-line/2-S(1)+line+S(2)};
+  RECT edit = CenteredEditRect(r);
+  RECT band{r.left+S(3), edit.top-S(1), r.right-S(3), edit.bottom+S(1)};
   FillRectC(dc, band, editBg);
   // Luce sopra la banda e rifrazione sotto: mai sotto l'EDIT.
   if (band.top > r.top+S(2))
@@ -4991,7 +5003,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
                std::max((long)caption.left + S(16),
                         (long)client.right - CaptionWidth() - S(12)),
                caption.bottom},
-          g_pal.muted, 12, FW_MEDIUM);
+          g_pal.muted, 13, FW_MEDIUM);
   }
   if (RectsIntersect(dirty, RECT{client.right - CaptionWidth(), 0,
                                    client.right, TabStripH()}))
@@ -5026,7 +5038,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
     TextC(dc, L"FraBrowser",
           RECT{tg.profile.right + S(10), tg.profile.top,
                tg.sidebarToggle.left - S(6), tg.profile.bottom},
-          g_pal.text, 14, FW_SEMIBOLD);
+          g_pal.text, 15, FW_SEMIBOLD);
   }
   glassButton(tg.sidebarToggle, "sidebar-toggle");
   {
@@ -5119,9 +5131,12 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
       if (!tg.compact)
         TextC(dc, L"Nuova scheda",
               RECT{ntb.left + S(34), ntb.top, ntb.right - S(6), ntb.bottom},
-              g_pal.text, 13, FW_MEDIUM);
+              g_pal.text, 14, FW_MEDIUM);
     }
   }
+  if (!tg.compact && RectsIntersect(RECT{z.tabsViewport.left, z.newTab.bottom, z.tabsViewport.right, z.tabsViewport.top}, dirty))
+    TextC(dc, L"Schede", RECT{z.tabsViewport.left + S(10), z.newTab.bottom, z.tabsViewport.right - S(10), z.tabsViewport.top},
+          g_pal.muted, 11, FW_SEMIBOLD);
   // Schede verticali con clip al viewport e scrollbar sottile.
   {
     RECT viewport = ToRect(z.tabsViewport);
@@ -5153,7 +5168,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
                             r.bottom - S(8)},
                    S(2), kGroup[std::min(5, t.group)]);
       }
-      int favSize = S(16);
+      int favSize = S(18);
       int favX = tg.compact ? (r.left + r.right - favSize) / 2
                             : r.left + S(12);
       RECT fav{favX, r.top + (r.bottom - r.top - favSize) / 2,
@@ -5187,7 +5202,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
         TextC(dc, W(label),
               RECT{fav.right + S(9), r.top, t.closeRect.left - S(2),
                    r.bottom},
-              isActive ? g_pal.text : g_pal.muted, 12, FW_NORMAL);
+              isActive ? g_pal.text : g_pal.muted, 13, FW_NORMAL);
         if (t.animW > S(24)) {
           bool closeHover = HitHovered("tab-close", t.id);
           if (closeHover) CircleC(dc, t.closeRect, g_pal.hover);
@@ -5210,7 +5225,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
     RestoreDC(dc, saved);
     int count = 0;
     for (auto& t : g_uiTabs) if (!t.closing) ++count;
-    int contentH = count * S(38) + std::max(0, count - 1) * fbzen::TabGap(Dpi());
+    int contentH = count * fbzen::TabHeight(Dpi()) + std::max(0, count - 1) * fbzen::TabGap(Dpi());
     int viewH = viewport.bottom - viewport.top;
     if (contentH > viewH && viewH > 0) {
       int thumbH = std::max(S(32), viewH * viewH / contentH);
@@ -5379,7 +5394,7 @@ void PaintNewTab(HDC dc, RECT content) {
   // prima 48 bande + migliaia di punti ridisegnati a ogni paint.
   int bw = std::max(1L, content.right - content.left);
   int bh = std::max(1L, content.bottom - content.top);
-  std::string bgKey = "liquid401" + g_settings.newTabBg + ColorHex(g_pal.ntBg1) +
+  std::string bgKey = "liquid402" + g_settings.newTabBg + ColorHex(g_pal.ntBg1) +
                       ColorHex(g_pal.ntBg2) + ColorHex(AccentColor()) +
                       (g_pal.light ? "light" : "dark");
   if (g_ntBgBmp && g_ntBgW == bw && g_ntBgH == bh &&
@@ -5554,12 +5569,12 @@ void PaintNewTab(HDC dc, RECT content) {
       for (auto& c : g_customShortcuts) allCache.push_back(c);
     }
     const std::vector<ShortcutItem>& all = allCache;
-    int tileW = S(96), tileH = S(96);
+    int tileW = S(104), tileH = S(104);
     int perRow = std::max(1, std::min((int)all.size() + 1,
                                       (int)((content.right - content.left - S(32)) /
                                             tileW)));
     int rows = (int)((all.size() + 1 + perRow - 1) / perRow);
-    int startY = search.bottom + S(28);
+    int startY = search.bottom + S(34);
     for (size_t i = 0; i <= all.size(); ++i) {
       int row = (int)i / perRow, col = (int)i % perRow;
       int rowCount = std::min(perRow, (int)all.size() + 1 - row * perRow);
@@ -5618,7 +5633,7 @@ void PaintNewTab(HDC dc, RECT content) {
     {
       int wy = startY + rows * tileH + S(18);
       int ww = std::min(S(300), (int)(content.right-content.left-S(72))/2);
-      int wh = S(206);
+      int wh = S(220);
       if (ww >= S(230) && wy + wh <= content.bottom - S(64)) {
         RECT cal{cx - ww - S(8), wy, cx - S(8), wy + wh};
         RECT tim{cx + S(8), wy, cx + ww + S(8), wy + wh};
@@ -7184,7 +7199,7 @@ void PaintToast(HDC dc) {
   PaintGlassRect(dc, tr, S(14), g_pal.card, 242);
   TextC(dc, g_toastTitle.empty() ? L"Aggiornamento disponibile" : W(g_toastTitle),
         RECT{tr.left + S(16), tr.top + S(12), tr.right - S(16), tr.top + S(38)},
-        g_pal.text, 14, FW_SEMIBOLD);
+        g_pal.text, 15, FW_SEMIBOLD);
   std::string desc = g_toastBody.empty()
       ? "FraBrowser v" + g_updateUi.latest + " è disponibile. Hai v" +
             kAppVersion + "."

@@ -1,8 +1,9 @@
 #include <windows.h>
 1 ICON "frabrowser.ico"
+1 24 "frabrowser.manifest"
 1 VERSIONINFO
-FILEVERSION 3,5,14,0
-PRODUCTVERSION 3,5,14,0
+FILEVERSION 4,0,2,0
+PRODUCTVERSION 4,0,2,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Valerio"
             VALUE "FileDescription", "FraBrowser"
-            VALUE "FileVersion", "4.0.1.0"
+            VALUE "FileVersion", "4.0.2.0"
             VALUE "InternalName", "FraBrowser"
             VALUE "LegalCopyright", "FraBrowser di Valerio"
             VALUE "OriginalFilename", "FraBrowser.exe"
             VALUE "ProductName", "FraBrowser"
-            VALUE "ProductVersion", "4.0.1.0"
+            VALUE "ProductVersion", "4.0.2.0"
         END
     END
     BLOCK "VarFileInfo"

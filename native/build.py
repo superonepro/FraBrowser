@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.0.1 (Liquid Glass chiaro + WebView2)
+    leggimi = r"""FraBrowser 4.0.2 (Liquid Glass chiaro hi-DPI + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,22 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.0.2: testo piu basso/centrato, risoluzione/DPI nitida,
+interfaccia piu ariosa e completa.
+- Testo: baseline ottica abbassata in sidebar, schede, indirizzi,
+  caption, Nuova scheda, Impostazioni, menu/pannelli/find/toast/
+  modali ed EDIT; niente testo appiccicato sopra.
+- DPI: manifest PerMonitorV2 anche nell'exe (prima solo runtime),
+  scala UI +8% sopra DPI reale, font piccoli +1px, GDI+ AA/pixel
+  offset/compositing/interpolazione alta qualita, favicon 18px
+  bicubiche. Niente supersampling 2x totale: 4x pixel su aurora e
+  gradienti e ClearType perso su PC debole; scelta dichiarata.
+- Layout piu arioso: sidebar 248/72, schede 44px, controlli 42-44px,
+  card raggio 24, ricerca Nuova scheda piu grande, scorciatoie e
+  widget piu spaziati, etichetta Schede, stati glass coerenti.
+- Tema chiaro Liquid Glass, funzioni/dati/cookie/profili/
+  estensioni/Shields/updater/Setup invariati. Glass simulato,
+  non trasparenza desktop vera; nessun pannello ChatGPT.
 Novita 4.0.1: Liquid Glass chiaro azzurro/bianco (riferimento
 approvato) + testo allineato + barra nera sparita.
 - Tema chiaro applicato una volta per profilo (migrazione
