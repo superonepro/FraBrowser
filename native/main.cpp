@@ -1,4 +1,4 @@
-// FraBrowser 3.5.14 - UI nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 4.0.0 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -53,8 +53,9 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "ext_state_logic.h"
 #include "updater_logic.h"
 #include "perf_logic.h"
+#include "zen_layout_logic.h"
 
-const char* const kAppVersion = "3.5.14";
+const char* const kAppVersion = "4.0.0";
 
 namespace {
 
@@ -671,6 +672,7 @@ struct Settings {
   bool prewarmEngine = true;  // 3.5.6: environment WebView2 in idle/intent
   bool autoUpdateCheck = true;
   bool bookmarksBar = false;
+  bool sidebarCompact = false;  // 4.0.0 sidebar Zen compatta
   std::string customSearch;  // template con %s
   std::string secureDns = "off";  // off/cloudflare/google/quad9
   bool autofill = false;
@@ -791,8 +793,8 @@ void NativeEnvironmentReady();
 void NativeLayoutOverlay();
 bool NativeIsFullscreen();
 void NativeSetFullscreenFlag(bool fs);
-int NativeChromeHeightPx();
-int NativeFrameInsetPx();
+RECT NativeContentRectPx(int cw, int ch, bool fullscreen);
+int NativeContentRadiusPx();
 void NativeLoadData();
 void NativeCreateControls();
 void NativeStartBrowser();
@@ -1366,6 +1368,8 @@ void ApplySettingsJson(const Json& settings) {
       settings.GetBool("autoUpdateCheck", g_settings.autoUpdateCheck);
   g_settings.bookmarksBar =
       settings.GetBool("bookmarksBar", g_settings.bookmarksBar);
+  g_settings.sidebarCompact =
+      settings.GetBool("sidebarCompact", g_settings.sidebarCompact);
   g_settings.customSearch = settings.GetStr("customSearch", g_settings.customSearch);
   g_settings.secureDns = settings.GetStr("secureDns", g_settings.secureDns);
   g_settings.autofill = settings.GetBool("autofill", g_settings.autofill);
@@ -2161,12 +2165,8 @@ HWND CreateContainer() {
 // Rettangolo contenuto sotto la toolbar, con fallback se il layout
 // inviato dalla UI non e' ancora arrivato o e' implausibile.
 RECT ContentRect(int cw, int ch, bool fullscreen) {
-  if (fullscreen) return RECT{0, 0, cw, ch};
-  int top = NativeChromeHeightPx();
-  top = std::max(0, std::min(top, std::max(0, ch - 50)));
-  int inset = NativeFrameInsetPx();
-  return RECT{inset, top, std::max(inset, cw - inset),
-              std::max(top, ch - inset)};
+  // 4.0.0: stessa geometria Zen della UI (sidebar + card flottante).
+  return NativeContentRectPx(cw, ch, fullscreen);
 }
 void LayoutTabs() {
   if (!g_hwnd) return;
@@ -2195,6 +2195,17 @@ void LayoutTabs() {
            !t.lastContainerVisible)) {
         SetWindowPos(t.container, HWND_BOTTOM, rect.left, rect.top, w, h,
                      SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
+        // Card flottante: regione arrotondata sul container clippa
+        // anche il figlio WebView2 (angoli veri, non solo bordo).
+        // Fullscreen: nessuna regione. Solo al cambio bounds.
+        if (t.fullscreen && active) {
+          SetWindowRgn(t.container, nullptr, FALSE);
+        } else {
+          int radius = NativeContentRadiusPx();
+          HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1,
+                                        radius * 2, radius * 2);
+          if (rgn) SetWindowRgn(t.container, rgn, FALSE);
+        }
         t.lastContainerRect = rect;
         t.lastContainerVisible = true;
       }
@@ -3034,7 +3045,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.14", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.0.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3482,7 +3493,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/3.5.14 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/4.0.0 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -5347,7 +5358,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.14 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.0.0 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6613,7 +6624,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/3.5.14 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.0.0 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -7043,7 +7054,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/3.5.14",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.0.0",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7567,8 +7578,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-3.5.14.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-3.5.14.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-4.0.0.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.0.0.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

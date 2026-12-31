@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build FraBrowser 3.5.14 UI nativa moderna Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
+"""Build FraBrowser 4.0.0 UI Zen-like nativa Win32/GDI+ AA + WebView2 pagine: genera embedded.h, compila con zig, crea zip."""
 import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 3.5.14 (UI nativa moderna + WebView2)
+    leggimi = r"""FraBrowser 4.0.0 (UI Zen-like nativa + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,21 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.0.0: rivoluzione UI stile Zen.
+- Sidebar verticale sinistra glass: schede verticali con scroll,
+  navigazione e barra indirizzi nella sidebar, preferiti verticali,
+  estensioni/Shields/cronologia/download/menu in fondo.
+- Sidebar compatta solo icone (pulsante in alto o Impostazioni >
+  Aspetto > Sidebar compatta), automatica su finestre strette.
+- Contenuto web flottante: margini, angoli arrotondati veri
+  (regione container), bordo e ombra; pulsanti finestra integrati
+  nella striscia sopra la card, drag/resize/snap invariati.
+- Pannelli/menu/find/toast/modali glass coerenti, animazioni uguali.
+- Onesto sul vetro: DWM acrylic richiesto (attributo 38), ma il
+  paint GDI e' opaco, quindi l'effetto glass e' simulato a strati
+  traslucidi sopra la palette, non trasparenza vera sul desktop.
+- Tutte le funzioni/dati/cookie/profili/estensioni/Shields/updater
+  invariati, incluso il mapping ID profilo estensioni 3.5.14.
 Novita 3.5.14: ID profilo estensioni mappato davvero.
 - WebView2/AddBrowserExtension unpacked senza manifest key assegna
   ID da percorso cartella, diverso da ID Web Store: Free Game
