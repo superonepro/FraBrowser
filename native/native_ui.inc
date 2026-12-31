@@ -1,4 +1,4 @@
-// FraBrowser 4.1.0 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.1.1 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -22,6 +22,7 @@ constexpr UINT_PTR TIMER_SAVE = 101;
 constexpr UINT_PTR TIMER_DISCARD = 102;
 constexpr UINT_PTR TIMER_CLOCK = 103;
 constexpr UINT_PTR TIMER_TOOLTIP = 104;
+constexpr UINT_PTR TIMER_GLASS_WATCHDOG = 105;
 
 enum class TabKind { NewTab, Web, Settings };
 enum class PanelKind { None, Shields, History, Bookmarks, Downloads, Extensions, Profiles, Site };
@@ -131,6 +132,14 @@ HWND g_overlay = nullptr;
 // Vero Liquid Glass 4.1.0: DComp alpha + DWM acrylic se probe ok.
 bool g_trueGlass = false;
 bool g_trueGlassProbed = false;
+bool g_glassAttachFailed = false;
+bool g_glassRelaunching = false;
+int g_glassMainFrames = 0;
+int g_glassOverlayFrames = 0;
+int g_glassPresentFailures = 0;
+int g_glassMainMaxAlpha = 0;
+int g_glassOverlayMaxAlpha = 0;
+int g_glassWatchdogChecks = 0;
 LiquidGlassPresenter g_glassPresenter;
 HWND g_tooltip = nullptr;
 HWND g_addressEdit = nullptr;
@@ -2592,7 +2601,33 @@ struct Painter {
     if (g_trueGlass && bb && bb->bits && bb->maskBits &&
         client.right > 0 && client.bottom > 0) {
       int w = (int)client.right, h = (int)client.bottom;
+      GdiFlush();  // prima di leggere i bit DIB (testo/linee GDI)
+      // Alpha holes (4.1.1): visual tree topmost sopra i figli HWND;
+      // pagina WebView2 ed EDIT/combo nativi devono restare visibili
+      // attraverso fori alpha 0, mai coperti dal vetro.
+      std::vector<RECT> holes;
+      if (hwnd == g_hwnd) {
+        RECT content = ContentRectClient();
+        InflateRect(&content, -2, -2);
+        holes.push_back(content);
+        if (g_addressEdit && IsWindowVisible(g_addressEdit)) {
+          RECT r{}; GetWindowRect(g_addressEdit, &r);
+          POINT tl{r.left, r.top}, br{r.right, r.bottom};
+          ScreenToClient(g_hwnd, &tl); ScreenToClient(g_hwnd, &br);
+          holes.push_back(RECT{tl.x, tl.y, br.x, br.y});
+        }
+      } else if (hwnd == g_overlay) {
+        for (HWND c : g_allControls) {
+          if (!c || GetParent(c) != g_overlay || !IsWindowVisible(c)) continue;
+          RECT r{}; GetWindowRect(c, &r);
+          POINT tl{r.left, r.top}, br{r.right, r.bottom};
+          ScreenToClient(g_overlay, &tl); ScreenToClient(g_overlay, &br);
+          holes.push_back(RECT{tl.x, tl.y, br.x, br.y});
+        }
+      }
       std::vector<uint8_t> bgra((size_t)w * h * 4);
+      int maxAlpha = 0;
+      long long nonzero = 0;
       for (int y = 0; y < h; ++y) {
         const uint8_t* c = bb->bits + (size_t)y * bb->w * 4;
         const uint8_t* m = bb->maskBits + (size_t)y * bb->w * 4;
@@ -2600,18 +2635,43 @@ struct Painter {
         for (int x = 0; x < w; ++x, c += 4, m += 4, o += 4) {
           int a = std::max((int)m[0], std::max((int)m[1], (int)m[2]));
           if (a < 4) a = 0;
+          for (const RECT& hole : holes)
+            if (x >= hole.left && x < hole.right && y >= hole.top &&
+                y < hole.bottom) { a = 0; break; }
+          if (a > maxAlpha) maxAlpha = a;
+          if (a > 0) ++nonzero;
           o[0] = (uint8_t)(c[0] * a / 255);
           o[1] = (uint8_t)(c[1] * a / 255);
           o[2] = (uint8_t)(c[2] * a / 255);
           o[3] = (uint8_t)a;
         }
       }
-      GdiFlush();
       presented = (hwnd == g_hwnd)
           ? g_glassPresenter.PresentMain(bgra.data(), w, h, w * 4)
           : g_glassPresenter.PresentOverlay(bgra.data(), w, h, w * 4);
-      if (!presented)
+      if (presented) {
+        if (hwnd == g_hwnd) {
+          if (++g_glassMainFrames <= 2)
+            LogLine("LiquidGlass frame main #" +
+                    std::to_string(g_glassMainFrames) + " maxAlpha=" +
+                    std::to_string(maxAlpha) + " nonzero=" +
+                    std::to_string(nonzero) + "/" +
+                    std::to_string((long long)w * h));
+          g_glassMainMaxAlpha = std::max(g_glassMainMaxAlpha, maxAlpha);
+        } else {
+          if (++g_glassOverlayFrames <= 2)
+            LogLine("LiquidGlass frame overlay #" +
+                    std::to_string(g_glassOverlayFrames) + " maxAlpha=" +
+                    std::to_string(maxAlpha) + " nonzero=" +
+                    std::to_string(nonzero) + "/" +
+                    std::to_string((long long)w * h));
+          g_glassOverlayMaxAlpha =
+              std::max(g_glassOverlayMaxAlpha, maxAlpha);
+        }
+      } else {
+        ++g_glassPresentFailures;
         LogLine("LiquidGlass: present fallita " + g_glassPresenter.lastError);
+      }
     }
     if (!presented) {
       // Fallback opaco (o DComp assente): mai finestra invisibile se
@@ -8232,6 +8292,25 @@ bool NativeProbeTrueGlass() {
   using namespace nativeui;
   if (!g_trueGlassProbed) {
     g_trueGlassProbed = true;
+    // 4.1.1 EMERGENZA: in 4.1.0 Probe/Attach/Present ok ma UI
+    // invisibile/grigia su Windows reale. Vero glass SOLO opt-in
+    // esplicito (--true-glass o FRABROWSER_TRUE_GLASS=1) finche' un
+    // frame reale non e' verificato; default = shell opaca
+    // funzionante (glass simulato), mai finestra vuota.
+    std::wstring cmd = GetCommandLineW() ? GetCommandLineW() : L"";
+    wchar_t env[8] = {};
+    DWORD envN = GetEnvironmentVariableW(L"FRABROWSER_TRUE_GLASS", env, 8);
+    bool requested =
+        cmd.find(L"--true-glass") != std::wstring::npos ||
+        (envN > 0 && env[0] == L'1');
+    bool forbidden = cmd.find(L"--no-true-glass") != std::wstring::npos;
+    if (!requested || forbidden) {
+      g_trueGlass = false;
+      LogLine("LiquidGlass vero: disattivato di default (4.1.1, "
+              "regressione finestra grigia 4.1.0); shell opaca. "
+              "Opt-in test: --true-glass");
+      return false;
+    }
     g_glassPresenter.SetLogCallback(
         [](const std::string& m) { LogLine(m); });
     g_trueGlass = g_glassPresenter.Probe();
@@ -8240,6 +8319,37 @@ bool NativeProbeTrueGlass() {
             g_glassPresenter.lastError);
   }
   return g_trueGlass;
+}
+bool NativeGlassAttachFailed() { return nativeui::g_glassAttachFailed; }
+void NativeRelaunchOpaque(const char* reason) {
+  using namespace nativeui;
+  if (g_glassRelaunching) return;
+  g_glassRelaunching = true;
+  LogLine(std::string("LiquidGlass watchdog: relaunch opaco (") + reason +
+          ") mainFrames=" + std::to_string(g_glassMainFrames) +
+          " overlayFrames=" + std::to_string(g_glassOverlayFrames) +
+          " presentFailures=" + std::to_string(g_glassPresentFailures) +
+          " maxAlphaMain=" + std::to_string(g_glassMainMaxAlpha));
+  FlushSaveData();
+  wchar_t exePath[32768] = {};
+  DWORD n = GetModuleFileNameW(nullptr, exePath, 32768);
+  if (!n || n >= 32768) return;
+  std::wstring cmd = L"\"" + std::wstring(exePath) +
+                     L"\" --fb-relaunch=" +
+                     std::to_wstring(GetCurrentProcessId()) +
+                     L" --no-true-glass";
+  STARTUPINFOW si{}; si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(exePath, &cmd[0], nullptr, nullptr, FALSE, 0,
+                     nullptr, nullptr, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (g_hwnd) PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
+  } else {
+    LogLine("LiquidGlass watchdog: CreateProcess relaunch FALLITA err=" +
+            std::to_string(GetLastError()));
+    g_glassRelaunching = false;
+  }
 }
 void NativeCreateControls() {
   using namespace nativeui;
@@ -8317,7 +8427,12 @@ void NativeCreateControls() {
     bool attached = g_glassPresenter.Attach(g_hwnd, g_overlay);
     LogLine(std::string("LiquidGlass DComp attach=") +
             (attached ? "ok" : "FALLITO ") + g_glassPresenter.lastError);
-    if (!attached) g_trueGlass = false;  // probe ok ma attach no: log esplicito
+    if (!attached) {
+      // Mai BitBlt su finestra NOREDIRECTION (invisibile): main
+      // rilancia opaco prima di mostrare la finestra.
+      g_trueGlass = false;
+      g_glassAttachFailed = true;
+    }
   }
   // Vero glass: frame esteso a tutta client area, DWM acrylic dietro
   // alpha DComp. Fallback: solo ombra/titlebar integrata.
@@ -8340,6 +8455,7 @@ void NativeCreateControls() {
                         &backdrop, sizeof(backdrop));
   LayoutControls();
   NativeLayoutOverlay();
+  if (g_trueGlass) SetTimer(g_hwnd, TIMER_GLASS_WATCHDOG, 1800, nullptr);
 }
 
 namespace nativeui {
@@ -11761,6 +11877,53 @@ void NativeOnTimer(UINT_PTR id) {
     }
     UiTab* active = ActiveTab();
     if (active && active->kind == TabKind::NewTab) InvalidateOverlay();
+  } else if (id == TIMER_GLASS_WATCHDOG) {
+    KillTimer(g_hwnd, TIMER_GLASS_WATCHDOG);
+    if (!g_trueGlass || g_glassRelaunching) return;
+    ++g_glassWatchdogChecks;
+    bool bad = g_glassPresentFailures > 0 || g_glassMainFrames == 0 ||
+               g_glassMainMaxAlpha < 200;
+    // Verifica frame reale: cattura locale client (mai salvata),
+    // sidebar deve contenere testo/icone scuri; grigio uniforme =
+    // regressione 4.1.0. Solo se finestra in primo piano/visibile.
+    if (!bad && GetForegroundWindow() == g_hwnd && IsWindowVisible(g_hwnd) &&
+        !IsIconic(g_hwnd)) {
+      RECT client = ClientRect(g_hwnd);
+      fbzen::Layout z = ZenLayout();
+      int sw = std::max(1, z.sidebar.right), sh = std::max(1, (int)client.bottom);
+      POINT origin{0, 0};
+      ClientToScreen(g_hwnd, &origin);
+      HDC screen = GetDC(nullptr);
+      HDC mem = screen ? CreateCompatibleDC(screen) : nullptr;
+      uint8_t* bits = nullptr;
+      HBITMAP bmp = mem ? MakeDib32(screen, sw, sh, &bits) : nullptr;
+      if (screen && mem && bmp && bits) {
+        HGDIOBJ old = SelectObject(mem, bmp);
+        if (BitBlt(mem, 0, 0, sw, sh, screen, origin.x, origin.y, SRCCOPY)) {
+          GdiFlush();
+          long long samples = 0, dark = 0;
+          for (int y = 0; y < sh; y += 3)
+            for (int x = 0; x < sw; x += 3) {
+              const uint8_t* px = bits + ((size_t)y * sw + x) * 4;
+              int lum = (px[2] * 299 + px[1] * 587 + px[0] * 114) / 1000;
+              ++samples;
+              if (lum < 110) ++dark;
+            }
+          LogLine("LiquidGlass watchdog frame sidebar dark=" +
+                  std::to_string(dark) + "/" + std::to_string(samples));
+          if (samples > 0 && dark * 1000 < samples) bad = true;  // <0.1%
+        }
+        SelectObject(mem, old);
+      }
+      if (bmp) DeleteObject(bmp);
+      if (mem) DeleteDC(mem);
+      if (screen) ReleaseDC(nullptr, screen);
+    }
+    if (bad) {
+      NativeRelaunchOpaque("frame glass non verificato");
+    } else {
+      LogLine("LiquidGlass watchdog: frame verificato, vero glass attivo");
+    }
   } else if (id == TIMER_TOOLTIP) {
     KillTimer(g_hwnd, TIMER_TOOLTIP);
     ShowTooltipNow();

@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.1.0 (vero Liquid Glass DComp/DWM + WebView2)
+    leggimi = r"""FraBrowser 4.1.1 (emergenza finestra grigia 4.1.0 corretta)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,24 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.1.1: EMERGENZA finestra grigia/vuota 4.1.0 corretta.
+- Log reale: Probe/Attach DComp ok, paint/click/updater vivi, ma UI
+  invisibile sopra acrylic grigio. Causa architetturale: shell
+  non-topmost + target DComp su overlay child, figli HWND a tutto
+  client che clippano/coprono la visual tree; fallback BitBlt su
+  finestra NOREDIRECTION invisibile.
+- Ora default = shell opaca funzionante (Liquid Glass simulato
+  chiaro), mai finestra vuota. Vero glass solo opt-in esplicito
+  --true-glass / FRABROWSER_TRUE_GLASS=1 finche' frame reale non
+  verificato: un target topmost su finestra principale, visual
+  shell+overlay, fori alpha per pagina WebView2 ed EDIT/combo,
+  statistiche alpha/frame nel log, watchdog a 1,8 s con cattura
+  locale sidebar (mai salvata): frame assente/grigio uniforme o
+  present fallita = relaunch automatico opaco --no-true-glass,
+  dati/cookie/profili preservati. Attach fallito: relaunch prima
+  di mostrare la finestra.
+- Ghost placeholder 4.1.0 resta corretto. Funzioni/dati/cookie/
+  profili/estensioni/Shields/updater/Setup invariati.
 Novita 4.1.0: VERO Liquid Glass + niente testo duplicato.
 - Ghost placeholder corretto alla causa: EM_SETCUEBANNER FALSE non
   rimuoveva il cue nativo (lo mostrava senza focus) e si sommava al

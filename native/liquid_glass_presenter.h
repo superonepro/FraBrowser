@@ -21,7 +21,7 @@
 //   // WebView2 e SOTTO gli EDIT; gli EDIT/WebView2, figli della main,
 //   // stanno sopra il vetro della main perche' il target main e'
 //   // topmost=FALSE. Idem overlay: topmost=FALSE.
-//   if (useGlass && !glass.Attach(main, overlay)) { /* vedi sotto */ }
+//   if (useGlass && !glass.Attach(main, overlaySizeHwnd)) { /* vedi sotto */ }
 //   glass.PresentMain(bgra, w, h, stride);      // frame intero
 //   glass.PresentOverlay(bgra, w, h, stride);
 //   glass.PresentMain(bgra, w, h, stride, dirtyRect);  // solo dirty
@@ -235,11 +235,28 @@ struct LiquidGlassPresenter {
     if (!Probe()) return false;  // ricrea anche dopo device loss
     Detach();
 
-    if (!CreateTarget(main_, main, "main")) { Detach(); return false; }
-    if (overlay && !CreateTarget(overlay_, overlay, "overlay")) {
+    // 4.1.1: UN solo target topmost sulla finestra principale, con
+    // due visual figli (shell sotto, overlay sopra). In 4.1.0 shell
+    // non-topmost + target su overlay child: i figli HWND a tutto
+    // client clippavano/coprivano la visual tree e la UI restava
+    // invisibile sopra acrylic grigio pur con Attach/Present ok.
+    HRESULT hr = dcomp_->CreateTargetForHwnd(main, TRUE, target_.Put());
+    if (FAILED(hr)) { Detach(); return Fail("CreateTargetForHwnd(main,topmost)", hr); }
+    hr = dcomp_->CreateVisual(root_.Put());
+    if (FAILED(hr)) { Detach(); return Fail("CreateVisual(root)", hr); }
+    if (!CreateVisualTarget(main_, main, "main")) { Detach(); return false; }
+    if (overlay && !CreateVisualTarget(overlay_, overlay, "overlay")) {
       Detach();
       return false;
     }
+    hr = root_->AddVisual(main_.visual.Get(), FALSE, nullptr);
+    if (FAILED(hr)) { Detach(); return Fail("Root::AddVisual(main)", hr); }
+    if (overlay_.visual) {
+      hr = root_->AddVisual(overlay_.visual.Get(), TRUE, main_.visual.Get());
+      if (FAILED(hr)) { Detach(); return Fail("Root::AddVisual(overlay)", hr); }
+    }
+    hr = target_->SetRoot(root_.Get());
+    if (FAILED(hr)) { Detach(); return Fail("Target::SetRoot", hr); }
     mainHwnd_ = main;
     overlayHwnd_ = overlay;
     attached_ = true;
@@ -254,6 +271,8 @@ struct LiquidGlassPresenter {
   void Detach() {
     main_.Reset();
     overlay_.Reset();
+    root_.Reset();
+    target_.Reset();
     mainHwnd_ = nullptr;
     overlayHwnd_ = nullptr;
     attached_ = false;
@@ -347,7 +366,6 @@ struct LiquidGlassPresenter {
  private:
   struct Target {
     HWND hwnd = nullptr;
-    liquid_glass_detail::ComPtr<IDCompositionTarget> target;
     liquid_glass_detail::ComPtr<IDCompositionVisual> visual;
     liquid_glass_detail::ComPtr<IDXGISwapChain1> swap;
     liquid_glass_detail::ComPtr<ID3D11Texture2D> intermediate;
@@ -358,7 +376,6 @@ struct LiquidGlassPresenter {
       intermediate.Reset();
       swap.Reset();
       visual.Reset();
-      target.Reset();
       hwnd = nullptr;
       width = 0;
       height = 0;
@@ -372,6 +389,8 @@ struct LiquidGlassPresenter {
   liquid_glass_detail::ComPtr<IDCompositionDevice> dcomp_;
   Target main_;
   Target overlay_;
+  liquid_glass_detail::ComPtr<IDCompositionTarget> target_;
+  liquid_glass_detail::ComPtr<IDCompositionVisual> root_;
   HWND mainHwnd_ = nullptr;
   HWND overlayHwnd_ = nullptr;
   bool probed_ = false;
@@ -454,20 +473,14 @@ struct LiquidGlassPresenter {
     return true;
   }
 
-  bool CreateTarget(Target& t, HWND hwnd, const char* name) {
+  bool CreateVisualTarget(Target& t, HWND sizeHwnd, const char* name) {
     RECT rc = {};
-    GetClientRect(hwnd, &rc);
+    GetClientRect(sizeHwnd, &rc);
     int w = (int)(rc.right - rc.left);
     int h = (int)(rc.bottom - rc.top);
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-
-    HRESULT hr = dcomp_->CreateTargetForHwnd(hwnd, FALSE /*topmost*/,
-                                             t.target.Put());
-    if (FAILED(hr))
-      return Fail((std::string("CreateTargetForHwnd(") + name + ")").c_str(),
-                  hr);
-    hr = dcomp_->CreateVisual(t.visual.Put());
+    HRESULT hr = dcomp_->CreateVisual(t.visual.Put());
     if (FAILED(hr))
       return Fail((std::string("CreateVisual(") + name + ")").c_str(), hr);
     if (!CreateSwapChain(w, h, t.swap)) return false;
@@ -476,10 +489,7 @@ struct LiquidGlassPresenter {
     if (FAILED(hr))
       return Fail((std::string("Visual::SetContent(") + name + ")").c_str(),
                   hr);
-    hr = t.target->SetRoot(t.visual.Get());
-    if (FAILED(hr))
-      return Fail((std::string("Target::SetRoot(") + name + ")").c_str(), hr);
-    t.hwnd = hwnd;
+    t.hwnd = sizeHwnd;
     t.width = w;
     t.height = h;
     t.needsFull = true;

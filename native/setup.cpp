@@ -1,4 +1,4 @@
-// FraBrowser Setup 4.1.0 - wizard moderno Win32, installazione per-utente.
+// FraBrowser Setup 4.1.1 - wizard moderno Win32, installazione per-utente.
 // Niente admin e niente scelta percorso: cartella automatica
 // %LOCALAPPDATA%\Programs\FraBrowser.
 // Dati/cookie in %LOCALAPPDATA%\FraBrowser non vengono toccati in
@@ -24,7 +24,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "setup_payload.h"  // generato da build.py: exe + LEGGIMI incorporati
 
 namespace {
-const wchar_t* kVersion = L"4.1.0";
+const wchar_t* kVersion = L"4.1.1";
 bool g_italian = true;
 const wchar_t* T(const wchar_t* it, const wchar_t* en) {
   return g_italian ? it : en;

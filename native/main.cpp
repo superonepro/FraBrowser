@@ -1,4 +1,4 @@
-// FraBrowser 4.1.0 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 4.1.1 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -56,7 +56,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "zen_layout_logic.h"
 #include "liquid_glass_presenter.h"
 
-const char* const kAppVersion = "4.1.0";
+const char* const kAppVersion = "4.1.1";
 
 namespace {
 
@@ -800,6 +800,8 @@ int NativeContentRadiusPx();
 void NativeLoadData();
 bool NativeProbeTrueGlass();
 void NativeCreateControls();
+bool NativeGlassAttachFailed();
+void NativeRelaunchOpaque(const char* reason);
 void NativeStartBrowser();
 void NativeOpenExternalUrl(const std::string& url);
 std::string g_externalUrl;  // link/file passato da Windows (predefinito)
@@ -3057,7 +3059,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3505,7 +3507,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/4.1.0 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/4.1.1 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -5370,7 +5372,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.1.0 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.1.1 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6636,7 +6638,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.1.0 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.1.1 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -7066,7 +7068,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.0",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.1",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7590,8 +7592,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-4.1.0.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.1.0.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-4.1.1.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.1.1.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -7657,6 +7659,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
                            winW, winH, nullptr, nullptr, instance, nullptr);
   if (!g_hwnd) { CoUninitialize(); return 1; }
   NativeCreateControls();
+  if (NativeGlassAttachFailed()) {
+    // Finestra NOREDIRECTION senza DComp = invisibile: mai mostrarla.
+    NativeRelaunchOpaque("attach DComp fallito");
+    DestroyWindow(g_hwnd);
+    CoUninitialize();
+    return 0;
+  }
   PerfMark("controlli creati");
   NativeStartBrowser();
   ShowWindow(g_hwnd, showCmd);
