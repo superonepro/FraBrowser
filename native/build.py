@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.1.3 (veloce e animazioni fluide)
+    leggimi = r"""FraBrowser 4.1.4 (animazioni visibili)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,7 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.1.4: animazioni visibili davvero. Menu/pannelli/find/tab-menu/toast/modali/personalizza ora si muovono nel paint con slide+fade 160-280ms (prima cambiava solo la clip overlay: su Nuova scheda comparivano istantanei), sidebar compatta/espansa slide, entrance Nuova scheda/Impostazioni con stagger scorciatoie/widget, hover pulsanti/schede con crescita/lift, indicatore scheda attiva, tab nuova/chiusa e loading invariati. Dirty rect mirati, cache aurora, reduced motion rispettato, icona/default opaco/vero glass opt-in watchdog/funzioni/dati/cookie/estensioni invariati.
 Novita 4.1.3: performance e animazioni fluide. Aurora statica in cache bitmap, GDI+ bilanciato (niente HighQuality su ogni forma), fast-path glass per pulsanti/schede, ombre a 2 strati, niente repaint chrome intera per hover/KickAnim, tick animazione mirato a schede/caption, frame pacing ~60fps con delta clampato. Resa testo/striscia ripristinata pre-4.1.2 (niente tracking extra, banda EDIT arrotondata fusa), icona Task Manager corretta mantenuta. Default opaco visibile, vero glass opt-in watchdog, funzioni/dati/cookie/estensioni invariati.
 Novita 4.1.1: EMERGENZA finestra grigia/vuota 4.1.0 corretta.
 - Log reale: Probe/Attach DComp ok, paint/click/updater vivi, ma UI

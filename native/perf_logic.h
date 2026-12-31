@@ -2,6 +2,7 @@
 // Logica pura prestazioni (3.5.12): decisioni repaint e matching host
 // senza allocazioni, testabili fuori da Windows.
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 
@@ -75,6 +76,27 @@ inline double Approach(double v, double target, double speed, double dt) {
   double step = speed * dt;
   if (v < target) return std::min(target, v + step);
   return std::max(target, v - step);
+}
+// 4.1.4 animazioni visibili: durate finite 160-280ms. Prima lo
+// stato cambiava ma il paint ignorava la trasformazione (solo clip
+// overlay, assente sulle card native): movimento impercepibile.
+inline constexpr double kAnimFastSeconds = 0.16;
+inline constexpr double kAnimSeconds = 0.22;
+inline constexpr double kAnimSlowSeconds = 0.28;
+inline double EaseOutCubic(double t) {
+  t = std::max(0.0, std::min(1.0, t));
+  double u = 1.0 - t;
+  return 1.0 - u * u * u;
+}
+inline double AnimStep(double v, double target, double duration, double dt) {
+  if (duration <= 0) return target;
+  return Approach(v, target, 1.0 / duration, dt);
+}
+inline int SlideOffset(double progress, int distance) {
+  return (int)std::lround((1.0 - EaseOutCubic(progress)) * distance);
+}
+inline int FadeVeilAlpha(double progress, int maxAlpha = 150) {
+  return (int)std::lround((1.0 - EaseOutCubic(progress)) * maxAlpha);
 }
 // Paint sopra ~8ms in animazione = frame a rischio (budget 16.7ms);
 // log solo sopra soglia per non inondare il file.

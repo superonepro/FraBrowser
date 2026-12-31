@@ -47,7 +47,7 @@ inline int Scale(double scale, int v) {
 
 inline Layout Compute(int clientW, int clientH, double scale,
                       bool compactSetting, bool bookmarksBar,
-                      int bookmarkCount, bool fullscreen) {
+                      int bookmarkCount, bool fullscreen, int sidebarWidthOverride = -1) {
   Layout z;
   clientW = std::max(0, clientW);
   clientH = std::max(0, clientH);
@@ -65,6 +65,11 @@ inline Layout Compute(int clientW, int clientH, double scale,
   // compatta automatica, senza perdere controlli (icone + menu).
   z.compact = compactSetting || clientW < Scale(scale, 860);
   int sidebarW = Scale(scale, z.compact ? 72 : 248);
+  if (sidebarWidthOverride > 0) {
+    sidebarW = sidebarWidthOverride;
+    // Durante lo slide il layout interno cambia a meta' percorso.
+    z.compact = sidebarW < Scale(scale, 160);
+  }
   // Finestra piccolissima: lascia sempre almeno 240px logici alla card.
   int minContent = Scale(scale, 240);
   if (clientW - sidebarW - Scale(scale, 20) < minContent)

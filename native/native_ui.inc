@@ -1,4 +1,4 @@
-// FraBrowser 4.1.3 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.1.4 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -224,6 +224,12 @@ double g_modalAnim = 0;
 bool g_toastOpen = false;
 double g_toastAnim = 0;
 double g_contentAnim = 1;  // ingresso settings/newtab
+double g_findAnim = 0;
+double g_tabMenuAnim = 0;
+double g_sidebarWidthAnim = -1;  // px durante slide, -1 = a riposo
+double g_sidebarWidthTarget = -1;
+double g_sidebarWidthFrom = -1;
+double g_sidebarAnimT = 1;
 int64_t g_lastAnimTick = 0;
 bool g_animTimerOn = false;
 int g_animInterval = 0;
@@ -362,7 +368,8 @@ fbzen::Layout ZenLayout() {
   return fbzen::Compute(c.right, c.bottom, Dpi(),
                         g_settings.sidebarCompact,
                         g_settings.bookmarksBar,
-                        (int)g_bookmarks.size(), g_fullscreen);
+                        (int)g_bookmarks.size(), g_fullscreen,
+                        g_sidebarWidthAnim > 0 ? (int)std::lround(g_sidebarWidthAnim) : -1);
 }
 bool SidebarCompact() { return ZenLayout().compact; }
 int ChromeTop() { return TabStripH(); }  // top della card flottante
@@ -965,6 +972,9 @@ bool AnimationsActive() {
       (!g_toastOpen && g_toastAnim > 0.001))
     return true;
   if (g_contentAnim < 0.999) return true;
+  if ((g_findOpen && g_findAnim < 0.999) || (!g_findOpen && g_findAnim > 0.001)) return true;
+  if ((g_tabMenuOpen && g_tabMenuAnim < 0.999) || (!g_tabMenuOpen && g_tabMenuAnim > 0.001)) return true;
+  if (g_sidebarWidthAnim > 0 && std::fabs(g_sidebarWidthAnim - g_sidebarWidthTarget) > 0.5) return true;
   if (!g_hoverId.empty() && g_hoverAnim < 0.999) return true;
   int64_t now = TickMs();
   if (now < g_starPopUntil || now < g_shieldPopUntil) return true;
@@ -987,6 +997,9 @@ bool OnlyLoadingSpinner() {
   if ((g_toastOpen && g_toastAnim < 0.999) ||
       (!g_toastOpen && g_toastAnim > 0.001)) return false;
   if (g_contentAnim < 0.999) return false;
+  if ((g_findOpen && g_findAnim < 0.999) || (!g_findOpen && g_findAnim > 0.001)) return false;
+  if ((g_tabMenuOpen && g_tabMenuAnim < 0.999) || (!g_tabMenuOpen && g_tabMenuAnim > 0.001)) return false;
+  if (g_sidebarWidthAnim > 0 && std::fabs(g_sidebarWidthAnim - g_sidebarWidthTarget) > 0.5) return false;
   if (!g_hoverId.empty() && g_hoverAnim < 0.999) return false;
   int64_t now = TickMs();
   if (now < g_starPopUntil || now < g_shieldPopUntil) return false;
@@ -1094,6 +1107,8 @@ void SnapOverlayAnimations() {
   g_customizeAnim = g_customizeOpen ? 1 : 0;
   g_modalAnim = g_modalOpen ? 1 : 0;
   g_toastAnim = g_toastOpen ? 1 : 0;
+  g_findAnim = g_findOpen ? 1 : 0;
+  g_tabMenuAnim = g_tabMenuOpen ? 1 : 0;
   g_contentAnim = 1;
 }
 void InvalidateChrome() { InvalidateMain(); }
@@ -1138,6 +1153,9 @@ void KickAnim() {
     g_customizeAnim = g_customizeOpen ? 1 : 0;
     g_modalAnim = g_modalOpen ? 1 : 0;
     g_toastAnim = g_toastOpen ? 1 : 0;
+    g_findAnim = g_findOpen ? 1 : 0;
+    g_tabMenuAnim = g_tabMenuOpen ? 1 : 0;
+    g_sidebarWidthAnim = -1;
     g_contentAnim = 1;
     for (auto& t : g_uiTabs) t.animW = t.targetW;
     InvalidateAll();
@@ -1964,7 +1982,9 @@ void ActivateUiTab(int64_t id) {
     } else {
       g_activeTabId = 0;
     }
-    g_contentAnim = 1;  // niente slide Impostazioni/Nuova scheda (3.0.5)
+    // 4.1.4 entrance visibile Nuova scheda/Impostazioni (prima
+    // forzata a 1: nessuna animazione percepibile).
+    g_contentAnim = (t->kind != TabKind::Web && !ReducedMotion()) ? 0 : 1;
   }
   LayoutTabs();  // include NativeLayoutOverlay
   SyncToolbar();
@@ -4617,7 +4637,7 @@ RECT SetItemRect(const SetItem& item) {
   RECT col = SettingsColumn();
   RECT content = ContentRectClient();
   int top = content.top + item.y - g_settingsScroll +
-            (int)std::lround((1 - EaseOut(g_contentAnim)) * S(10));
+            (int)std::lround((1 - EaseOut(g_contentAnim)) * S(22));
   return RECT{col.left, top, col.right, top + item.h};
 }
 
@@ -5458,9 +5478,21 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
       bool isActive = t.id == g_activeUiId;
       bool hover = HitHovered("tab", t.id);
       RECT r = t.rect;
+      if (hover && g_hoverAnim < 0.999) {
+        int grow = (int)std::lround(EaseOut(g_hoverAnim) * S(2));
+        InflateRect(&r, grow, std::max(0, grow - 1));
+      }
       PaintLiquidGlass(dc, r, S(13),
                        isActive ? g_pal.tabActive : g_pal.tabHover,
                        isActive ? 248 : hover ? 228 : 132, isActive);
+      if (isActive) {
+        int barH = (int)std::lround((r.bottom - r.top - S(16)) *
+                                    (0.35 + 0.65 * EaseOut(g_contentAnim)));
+        RoundRectC(dc, RECT{r.left + S(3), (r.top + r.bottom - barH) / 2,
+                            r.left + S(6), (r.top + r.bottom + barH) / 2},
+                   S(2), AccentColor());
+      }
+
       if (t.group > 0) {
         const COLORREF kGroup[] = {0, RGB(0xfb,0x54,0x2b), RGB(0x1e,0x8e,0x3e),
                                    RGB(0x7b,0x1f,0xa2), RGB(0xf9,0xab,0x00),
@@ -5643,6 +5675,10 @@ void PaintButton(HDC dc, RECT r, const std::wstring& label,
                                                 : RGB(0xf2, 0x8b, 0x82))
                                  : g_pal.accent;
   if (!enabled) fg = g_pal.muted;
+  if (hover && g_hoverAnim < 0.999) {
+    int grow = (int)std::lround(EaseOut(g_hoverAnim) * S(2));
+    InflateRect(&r, grow, std::max(0, grow - 1));
+  }
   int buttonRadius = (r.bottom - r.top) / 2;
   // Liquid Glass anche in Impostazioni: il backdrop aurora e' gia'
   // ridipinto nel dirty, alpha alta evita ghost del testo vecchio.
@@ -5787,7 +5823,7 @@ void PaintNewTab(HDC dc, RECT content) {
   }
   int cx = (content.left + content.right) / 2;
   int cy = content.top + (content.bottom - content.top) / 2;
-  int rise = (int)std::lround((1 - EaseOut(g_contentAnim)) * S(8));
+  int rise = (int)std::lround((1 - EaseOut(g_contentAnim)) * S(16));
   // Riferimento Valerio: ora grande minimale, niente logo enorme.
   {
     SYSTEMTIME st{}; GetLocalTime(&st);
@@ -5882,12 +5918,12 @@ void PaintNewTab(HDC dc, RECT content) {
       int rowCount = std::min(perRow, (int)all.size() + 1 - row * perRow);
       int rowW = rowCount * tileW;
       int x = cx - rowW / 2 + col * tileW;
-      int y = startY + row * tileH;
+      int y = startY + row * tileH + (int)std::lround(rise * (1.0 + std::min<size_t>(i, 8) * 0.12));
       RECT tile{x, y, x + tileW, y + tileH};
       if (!RectsIntersect(tile, g_paintDirty)) continue;
       bool isAdd = i == all.size();
       bool hover = HitHovered(isAdd ? "nt-add" : "nt-shortcut", (int64_t)i);
-      int lift = 0;
+      int lift = hover ? -(int)std::lround(EaseOut(g_hoverAnim) * S(3)) : 0;
       if (hover) PaintLiquidGlass(dc, tile, S(18), g_pal.hover, 220);
       RECT circle{cx, 0, cx, 0};
       circle = RECT{tile.left + (tileW - S(52)) / 2, tile.top + S(8) + lift,
@@ -5933,7 +5969,7 @@ void PaintNewTab(HDC dc, RECT content) {
     }
     // Widget reali riferimento: calendario mese corrente + timer focus.
     {
-      int wy = startY + rows * tileH + S(18);
+      int wy = startY + rows * tileH + S(18) + (int)std::lround(rise * 1.6);
       int ww = std::min(S(300), (int)(content.right-content.left-S(72))/2);
       int wh = S(220);
       if (ww >= S(230) && wy + wh <= content.bottom - S(64)) {
@@ -6110,7 +6146,7 @@ void PaintSettings(HDC dc, RECT content) {
   // Solo righe visibili nel dirty rect (3.4.0). Prima: tutte le card
   // (con RoundRect anche fuori schermo per un if senza graffe) e
   // ombre a 4 strati a ogni repaint/scroll/hover.
-  int rise = (int)std::lround((1 - EaseOut(g_contentAnim)) * S(10));
+  int rise = (int)std::lround((1 - EaseOut(g_contentAnim)) * S(22));
   int offsetY = content.top - g_settingsScroll + rise;
   int visibleTop = std::max((int)content.top, (int)g_paintDirty.top) - offsetY - S(8);
   int visibleBottom =
@@ -7011,9 +7047,28 @@ void PaintSitePanel(HDC dc, RECT pr) {
           g_pal.muted, 11, FW_NORMAL,
           DT_LEFT | DT_TOP | DT_WORDBREAK | DT_END_ELLIPSIS);
 }
+
+// 4.1.4: trasformazione reale nel paint. Prima menu/pannelli
+// cambiavano solo regione clip overlay: sulle card native
+// (Nuova scheda/Impostazioni) comparivano istantanei.
+struct AnimShift {
+  HDC dc; int saved; RECT veil; int veilAlpha;
+  AnimShift(HDC d, int dx, int dy, RECT r, double progress)
+      : dc(d), saved(SaveDC(d)), veil(r),
+        veilAlpha(fbperf::FadeVeilAlpha(progress, 120)) {
+    OffsetRect(&veil, dx, dy);
+    SetViewportOrgEx(dc, dx, dy, nullptr);
+  }
+  ~AnimShift() {
+    RestoreDC(dc, saved);
+    if (veilAlpha > 2)
+      FillRectAlphaC(dc, veil, g_pal.strip, veilAlpha);
+  }
+};
 void PaintPanel(HDC dc) {
   if (g_panelShown == PanelKind::None || g_panelAnim <= 0.001) return;
   RECT pr = PanelRect();
+  AnimShift shift(dc, fbperf::SlideOffset(g_panelAnim, S(34)), 0, pr, g_panelAnim);
   if (g_panelShown == PanelKind::Site) {
     PaintSitePanel(dc, pr);
     return;
@@ -7144,6 +7199,7 @@ void PaintPanel(HDC dc) {
 void PaintMenu(HDC dc) {
   if (g_menuAnim <= 0.001) return;
   RECT mr = MenuRect();
+  AnimShift shift(dc, 0, -fbperf::SlideOffset(g_menuAnim, S(22)), mr, g_menuAnim);
   SoftShadow(dc, mr, S(8), S(10), S(3), g_pal.light ? 42 : 80);
   PaintGlassRect(dc, mr, S(14), g_pal.panel, 242);
   auto paintCol = [&](const MenuEntry* entries, int count, int col) {
@@ -7196,8 +7252,9 @@ void PaintMenu(HDC dc) {
   AddHit(g_overlayHits, plus, "zoom-in", 0, L"Aumenta");
 }
 void PaintTabMenu(HDC dc) {
-  if (!g_tabMenuOpen) return;
+  if (g_tabMenuAnim <= 0.001) return;
   RECT mr = TabMenuRect();
+  AnimShift shift(dc, 0, -fbperf::SlideOffset(g_tabMenuAnim, S(16)), mr, g_tabMenuAnim);
   SoftShadow(dc, mr, S(8), S(10), S(3), g_pal.light ? 42 : 80);
   PaintGlassRect(dc, mr, S(14), g_pal.panel, 242);
   UiTab* tab = FindUiTab(g_tabMenuTabId);
@@ -7226,8 +7283,9 @@ void PaintTabMenu(HDC dc) {
   }
 }
 void PaintFindBar(HDC dc) {
-  if (!g_findOpen) return;
+  if (g_findAnim <= 0.001) return;
   RECT fr = FindRect();
+  AnimShift shift(dc, 0, -fbperf::SlideOffset(g_findAnim, S(18)), fr, g_findAnim);
   SoftShadow(dc, fr, S(14), S(12), S(4), g_pal.light ? 46 : 96);
   PaintGlassRect(dc, fr, UiRadius(14), g_pal.panel, 242);
   PaintInputBackground(
@@ -7497,6 +7555,8 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
 void PaintToast(HDC dc) {
   if (g_toastAnim <= 0.001) return;
   RECT tr = ToastRect();
+  AnimShift shift(dc, fbperf::SlideOffset(g_toastAnim, S(42)),
+                  fbperf::SlideOffset(g_toastAnim, S(10)), tr, g_toastAnim);
   SoftShadow(dc, tr, UiRadius(16), S(14), S(5), g_pal.light ? 52 : 110);
   PaintGlassRect(dc, tr, S(14), g_pal.card, 242);
   TextC(dc, g_toastTitle.empty() ? L"Aggiornamento disponibile" : W(g_toastTitle),
@@ -7519,6 +7579,7 @@ void PaintToast(HDC dc) {
 void PaintCustomize(HDC dc) {
   if (g_customizeAnim <= 0.001) return;
   RECT cr = CustomizeRect();
+  AnimShift shift(dc, 0, fbperf::SlideOffset(g_customizeAnim, S(28)), cr, g_customizeAnim);
   SoftShadow(dc, cr, UiRadius(18), S(14), S(5), g_pal.light ? 52 : 110);
   PaintGlassRect(dc, cr, S(14), g_pal.panel, 242);
   TextC(dc, L"Personalizza Nuova scheda",
@@ -7533,6 +7594,7 @@ void PaintModal(HDC dc, RECT content) {
   if (g_modalAnim <= 0.001) return;
   FillRectAlphaC(dc, content, RGB(0, 0, 0), g_pal.light ? 72 : 118);
   RECT mr = ModalRect();
+  AnimShift shift(dc, 0, fbperf::SlideOffset(g_modalAnim, S(20)), mr, g_modalAnim);
   SoftShadow(dc, mr, UiRadius(20), S(10), S(3), g_pal.light ? 34 : 48);
   PaintGlassRect(dc, mr, S(18), g_pal.panel, 246);
   UserProfile* profile = ProfileById(g_modalProfileId);
@@ -7808,7 +7870,8 @@ void PaintOverlay(HDC paintDc, const RECT& dirty) {
   const RECT* clip = nullptr;
   bool noOverlayElements =
       g_panelAnim <= 0.001 && g_menuAnim <= 0.001 && !g_tabMenuOpen &&
-      !g_findOpen && g_customizeAnim <= 0.001 && g_modalAnim <= 0.001 &&
+      g_tabMenuAnim <= 0.001 && !g_findOpen && g_findAnim <= 0.001 &&
+      g_customizeAnim <= 0.001 && g_modalAnim <= 0.001 &&
       g_toastAnim <= 0.001;
   if (active && active->kind == TabKind::Settings && noOverlayElements &&
       dirty.left <= content.left + S(4) &&
@@ -7858,8 +7921,8 @@ void PaintOverlay(HDC paintDc, const RECT& dirty) {
   if (!g_profileLocked && g_panel == PanelKind::None &&
       g_menuAnim > 0.001 && RectsIntersect(dirty, MenuRect()))
     PaintMenu(dc);
-  if (g_tabMenuOpen && RectsIntersect(dirty, TabMenuRect())) PaintTabMenu(dc);
-  if (g_findOpen && RectsIntersect(dirty, FindRect())) PaintFindBar(dc);
+  if (g_tabMenuAnim > 0.001 && RectsIntersect(dirty, TabMenuRect())) PaintTabMenu(dc);
+  if (g_findAnim > 0.001 && RectsIntersect(dirty, FindRect())) PaintFindBar(dc);
   if (g_panel == PanelKind::None && !g_menuOpen &&
       g_customizeAnim > 0.001 && RectsIntersect(dirty, CustomizeRect()))
     PaintCustomize(dc);
@@ -7876,7 +7939,8 @@ bool OverlayNeeded() {
   if (g_profileLocked) return true;
   if (active && active->kind != TabKind::Web) return true;
   return g_panelAnim > 0.001 || g_menuAnim > 0.001 || g_tabMenuOpen ||
-         g_findOpen || g_customizeAnim > 0.001 || g_modalAnim > 0.001 ||
+         g_tabMenuAnim > 0.001 || g_findOpen || g_findAnim > 0.001 ||
+         g_customizeAnim > 0.001 || g_modalAnim > 0.001 ||
          g_toastAnim > 0.001;
 }
 }  // namespace nativeui
@@ -7922,12 +7986,12 @@ void NativeLayoutOverlay() {
         mr.bottom = mr.top + (int)std::lround(EaseOut(g_menuAnim) * h);
         rects.push_back(mr);
       }
-      if (g_tabMenuOpen) {
+      if (g_tabMenuAnim > 0.001) {
         RECT tr = TabMenuRect();
         InflateRect(&tr, S(16), S(16));
         rects.push_back(tr);
       }
-      if (g_findOpen) {
+      if (g_findAnim > 0.001) {
         RECT fr = FindRect();
         InflateRect(&fr, S(16), S(16));
         rects.push_back(fr);
@@ -8539,7 +8603,7 @@ void SetTabMenu(bool open, int64_t tabId = 0, POINT pos = POINT{0, 0}) {
     g_menuOpen = false;
     g_menuAnim = 0;
   }
-  SnapOverlayAnimations();
+  if (open && !ReducedMotion()) g_tabMenuAnim = 0;
   NativeLayoutOverlay();
   InvalidateOverlay();
   if (g_overlay) { UpdateWindow(g_overlay); if (open) SetFocus(g_overlay); }
@@ -8549,7 +8613,7 @@ void SetTabMenu(bool open, int64_t tabId = 0, POINT pos = POINT{0, 0}) {
 void SetFindOpen(bool open) {
   g_findOpen = open;
   if (!open) StopFindInPage();
-  SnapOverlayAnimations();
+  if (open && !ReducedMotion()) g_findAnim = 0;
   NativeLayoutOverlay();
   LayoutControls();
   InvalidateOverlay();
@@ -10794,10 +10858,20 @@ void HandleHit(const Hit& hit, bool overlay) {
     ApplySettingsChange(false);
     LayoutTabs();
   } else if (id == "set-sidebarcompact" || id == "sidebar-toggle") {
+    int fromW = ZenLayout().sidebar.Width();
     g_settings.sidebarCompact = !g_settings.sidebarCompact;
     ApplySettingsChange(false);
+    if (!ReducedMotion()) {
+      g_sidebarWidthAnim = fromW;
+      g_sidebarWidthFrom = fromW;
+      g_sidebarAnimT = 0;
+      g_sidebarWidthTarget = ZenLayout().sidebar.Width();
+      if (std::fabs(g_sidebarWidthAnim - g_sidebarWidthTarget) < 1)
+        g_sidebarWidthAnim = -1;
+    }
     LayoutTabs();
     InvalidateMain();
+    KickAnim();
   } else if (id == "address-compact") {
     FocusAddressBar();
   } else if (id == "set-autofill") {
@@ -11983,15 +12057,27 @@ void NativeOnTimer(UINT_PTR id) {
     double prevPanel = g_panelAnim, prevMenu = g_menuAnim;
     double prevCustomize = g_customizeAnim, prevModal = g_modalAnim;
     double prevToast = g_toastAnim;
-    approach(g_panelAnim, g_panel == PanelKind::None ? 0 : 1, 5.2);
+    g_panelAnim = fbperf::AnimStep(g_panelAnim, g_panel == PanelKind::None ? 0 : 1, fbperf::kAnimSlowSeconds, dt);
     if (g_panel == PanelKind::None && g_panelAnim <= 0.001)
       g_panelShown = PanelKind::None;
-    approach(g_menuAnim, g_menuOpen ? 1 : 0, 6.0);
-    approach(g_customizeAnim, g_customizeOpen ? 1 : 0, 5.4);
-    approach(g_modalAnim, g_modalOpen ? 1 : 0, 5.4);
-    approach(g_toastAnim, g_toastOpen ? 1 : 0, 4.8);
-    approach(g_contentAnim, 1, 6.0);
-    approach(g_hoverAnim, 1, 9.0);
+    g_menuAnim = fbperf::AnimStep(g_menuAnim, g_menuOpen ? 1 : 0, fbperf::kAnimSeconds, dt);
+    g_customizeAnim = fbperf::AnimStep(g_customizeAnim, g_customizeOpen ? 1 : 0, fbperf::kAnimSeconds, dt);
+    g_modalAnim = fbperf::AnimStep(g_modalAnim, g_modalOpen ? 1 : 0, fbperf::kAnimSeconds, dt);
+    g_toastAnim = fbperf::AnimStep(g_toastAnim, g_toastOpen ? 1 : 0, fbperf::kAnimSlowSeconds, dt);
+    g_findAnim = fbperf::AnimStep(g_findAnim, g_findOpen ? 1 : 0, fbperf::kAnimFastSeconds, dt);
+    g_tabMenuAnim = fbperf::AnimStep(g_tabMenuAnim, g_tabMenuOpen ? 1 : 0, fbperf::kAnimFastSeconds, dt);
+    g_contentAnim = fbperf::AnimStep(g_contentAnim, 1, fbperf::kAnimSlowSeconds, dt);
+    g_hoverAnim = fbperf::AnimStep(g_hoverAnim, 1, fbperf::kAnimFastSeconds, dt);
+    if (g_sidebarWidthAnim > 0) {
+      g_sidebarAnimT = fbperf::AnimStep(g_sidebarAnimT, 1, fbperf::kAnimSlowSeconds, dt);
+      double e = fbperf::EaseOutCubic(g_sidebarAnimT);
+      g_sidebarWidthAnim = g_sidebarWidthFrom +
+          (g_sidebarWidthTarget - g_sidebarWidthFrom) * e;
+      if (g_sidebarAnimT >= 0.999) g_sidebarWidthAnim = -1;
+      LayoutTabs();
+      InvalidateMain();
+      InvalidateOverlay();
+    }
     LayoutTabRects();
     for (auto& t : g_uiTabs) {
       double diff = t.targetW - t.animW;
@@ -12012,7 +12098,11 @@ void NativeOnTimer(UINT_PTR id) {
         (g_modalOpen && g_modalAnim < 0.999) ||
         (!g_modalOpen && g_modalAnim > 0.001) ||
         (g_toastOpen && g_toastAnim < 0.999) ||
-        (!g_toastOpen && g_toastAnim > 0.001);
+        (!g_toastOpen && g_toastAnim > 0.001) ||
+        (g_findOpen && g_findAnim < 0.999) ||
+        (!g_findOpen && g_findAnim > 0.001) ||
+        (g_tabMenuOpen && g_tabMenuAnim < 0.999) ||
+        (!g_tabMenuOpen && g_tabMenuAnim > 0.001);
     // 3.4.2: anche il tick che COMPLETA l'apertura (anim -> 1) deve
     // fare layout+invalidate. Prima overlayAnim diventava false e
     // overlayFinished guardava solo la chiusura: la regione overlay
