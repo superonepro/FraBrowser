@@ -66,7 +66,7 @@ def main():
            os.path.join(NATIVE, 'main.cpp'),
            os.path.join(NATIVE, 'frabrowser.rc'),
            '-o', exe,
-           '-lole32', '-luuid', '-lshell32', '-luser32', '-ladvapi32', '-lwinhttp', '-lgdi32', '-lcomctl32', '-lcomdlg32', '-lgdiplus', '-ldwmapi', '-lshlwapi', '-lmsimg32', '-luxtheme', '-lbcrypt',
+           '-lole32', '-luuid', '-lshell32', '-luser32', '-ladvapi32', '-lwinhttp', '-lgdi32', '-lcomctl32', '-lcomdlg32', '-lgdiplus', '-ldwmapi', '-ld3d11', '-ldxgi', '-ldcomp', '-lshlwapi', '-lmsimg32', '-luxtheme', '-lbcrypt',
            '-mwindows', '-static-libgcc', '-static-libstdc++', '-s']
     print(' '.join(cmd))
     r = subprocess.run(cmd, cwd=NATIVE, capture_output=True, text=True)
@@ -77,7 +77,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.0.2 (Liquid Glass chiaro hi-DPI + WebView2)
+    leggimi = r"""FraBrowser 4.1.0 (vero Liquid Glass DComp/DWM + WebView2)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +86,24 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.1.0: VERO Liquid Glass + niente testo duplicato.
+- Ghost placeholder corretto alla causa: EM_SETCUEBANNER FALSE non
+  rimuoveva il cue nativo (lo mostrava senza focus) e si sommava al
+  placeholder nostro sfalsato. Ora cue vuoto su indirizzi/ricerca,
+  un solo placeholder centrato.
+- Renderer alpha reale: probe D3D11/DirectComposition prima della
+  finestra; se ok finestre WS_EX_NOREDIRECTIONBITMAP, swapchain
+  composition premultiplied alpha, frame DWM esteso e backdrop
+  acrylic: sidebar/caption/gap mostrano desktop sfocato vero.
+  Overlay DComp sotto EDIT/combo e sopra pagina: menu/pannelli/
+  find/toast/modali traslucidi veri sopra il contenuto.
+- Limiti onesti: blur desktop vero da DWM acrylic; pannelli sopra
+  pagina traslucidi ma senza blur della pagina (niente backdrop
+  sampling WinRT), rifrazione = highlight/bordo speculare, non
+  shader di distorsione. EDIT/combo nativi restano opachi.
+- Fallback: senza D3D11/DComp finestra opaca classica, niente
+  barra nera/duplicati. Funzioni/dati/cookie/profili/estensioni/
+  Shields/updater/Setup invariati.
 Novita 4.0.2: testo piu basso/centrato, risoluzione/DPI nitida,
 interfaccia piu ariosa e completa.
 - Testo: baseline ottica abbassata in sidebar, schede, indirizzi,

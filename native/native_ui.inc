@@ -1,4 +1,4 @@
-// FraBrowser 4.0.2 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.1.0 - UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -46,7 +46,7 @@ struct UiTab {
   bool suspendSent = false;
   int64_t blocked = 0;
   int64_t lastActive = 0;
-  double animW = 0;     // altezza animata px (schede verticali 4.0.2)
+  double animW = 0;     // altezza animata px (schede verticali 4.1.0)
   double targetW = 38;
   RECT rect{};
   RECT closeRect{};
@@ -128,6 +128,10 @@ bool g_fullscreen = false;
 bool g_dataDirty = false;
 
 HWND g_overlay = nullptr;
+// Vero Liquid Glass 4.1.0: DComp alpha + DWM acrylic se probe ok.
+bool g_trueGlass = false;
+bool g_trueGlassProbed = false;
+LiquidGlassPresenter g_glassPresenter;
 HWND g_tooltip = nullptr;
 HWND g_addressEdit = nullptr;
 HWND g_ntSearchEdit = nullptr;
@@ -282,7 +286,7 @@ const ShortcutItem kDefaultShortcuts[] = {
 
 // ------------------------------------------------------------ utilita' UI
 double Dpi() {
-  // 4.0.2: scala UI +8% sopra il DPI reale. Valerio percepiva tutto
+  // 4.1.0: scala UI +8% sopra il DPI reale. Valerio percepiva tutto
   // piccolo/pixelato: geometria, font e icone vettoriali crescono
   // insieme (hit e paint condividono S()), niente bitmap stretch.
   return DpiScale() * 1.08;
@@ -292,7 +296,7 @@ int S(double v) { return (int)std::lround(v * Dpi()); }
 // il "soffitto"): strip 44px, scheda alta 36px con 8px di padding
 // superiore, toolbar 42px, omnibox 30px.
 int TabStripH() { return S(44); }  // striscia caption/drag sopra la card
-int ToolbarH() { return 0; }       // toolbar orizzontale rimossa (4.0.2)
+int ToolbarH() { return 0; }       // toolbar orizzontale rimossa (4.1.0)
 int CaptionButtonW() { return S(44); }
 int64_t TickMs() { return (int64_t)GetTickCount64(); }
 uint64_t HashMix64(uint64_t h, uint64_t v) {
@@ -475,7 +479,7 @@ void RefreshPalette() {
     return;
   }
   if (g_pal.light) {
-    // Liquid Glass chiaro azzurro/bianco (riferimento Valerio 4.0.2):
+    // Liquid Glass chiaro azzurro/bianco (riferimento Valerio 4.1.0):
     // shell azzurro chiarissimo, card bianche, testo scuro minimale.
     g_pal.strip = RGB(0xdc, 0xec, 0xff);
     g_pal.toolbar = RGB(0xf4, 0xf9, 0xff);
@@ -516,7 +520,7 @@ void RefreshPalette() {
     g_pal.ntBg2 = RGB(0x20, 0x21, 0x24);
   }
 }
-// Colore opaco centrale Liquid Glass (4.0.2, fix barra nera screenshot
+// Colore opaco centrale Liquid Glass (4.1.0, fix barra nera screenshot
 // Valerio): l'EDIT Win32 e' un rettangolo opaco; se il suo bg e' pill
 // #202124 mentre la pillola glass sopra la sidebar risulta #35363a,
 // si vede una barra nera. Pillola e EDIT condividono ORA questo colore
@@ -2291,39 +2295,59 @@ struct BackBuffer {
   HDC mem = nullptr;
   HBITMAP bmp = nullptr;
   HBITMAP oldBmp = nullptr;
+  uint8_t* bits = nullptr;
+  HDC maskMem = nullptr;
+  HBITMAP maskBmp = nullptr;
+  HBITMAP maskOldBmp = nullptr;
+  uint8_t* maskBits = nullptr;
   int w = 0, h = 0;
 };
 std::vector<BackBuffer> g_backBuffers;
+HBITMAP MakeDib32(HDC refDc, int w, int h, uint8_t** bits) {
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = w;
+  bi.bmiHeader.biHeight = -h;  // top-down BGRA
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* p = nullptr;
+  HBITMAP bmp = CreateDIBSection(refDc, &bi, DIB_RGB_COLORS, &p, nullptr, 0);
+  *bits = (uint8_t*)p;
+  return bmp;
+}
+void AllocBackBuffer(BackBuffer& b, HDC refDc) {
+  if (!b.mem) b.mem = CreateCompatibleDC(refDc);
+  if (!b.maskMem) b.maskMem = CreateCompatibleDC(refDc);
+  if (b.bmp) { SelectObject(b.mem, b.oldBmp); DeleteObject(b.bmp); }
+  if (b.maskBmp) { SelectObject(b.maskMem, b.maskOldBmp); DeleteObject(b.maskBmp); }
+  b.bmp = MakeDib32(refDc, b.w, b.h, &b.bits);
+  b.oldBmp = (HBITMAP)SelectObject(b.mem, b.bmp);
+  b.maskBmp = MakeDib32(refDc, b.w, b.h, &b.maskBits);
+  b.maskOldBmp = (HBITMAP)SelectObject(b.maskMem, b.maskBmp);
+}
 BackBuffer* GetBackBuffer(HWND hwnd, HDC refDc, int w, int h) {
   for (auto& b : g_backBuffers)
     if (b.hwnd == hwnd) {
       if (b.w < w || b.h < h) {
-        SelectObject(b.mem, b.oldBmp);
-        DeleteObject(b.bmp);
         b.w = std::max(b.w, w);
         b.h = std::max(b.h, h);
-        b.bmp = CreateCompatibleBitmap(refDc, b.w, b.h);
-        b.oldBmp = (HBITMAP)SelectObject(b.mem, b.bmp);
+        AllocBackBuffer(b, refDc);
       }
       return &b;
     }
   BackBuffer b;
   b.hwnd = hwnd;
-  b.mem = CreateCompatibleDC(refDc);
   b.w = std::max(1, w);
   b.h = std::max(1, h);
-  b.bmp = CreateCompatibleBitmap(refDc, b.w, b.h);
-  b.oldBmp = (HBITMAP)SelectObject(b.mem, b.bmp);
+  AllocBackBuffer(b, refDc);
   g_backBuffers.push_back(b);
   return &g_backBuffers.back();
 }
 void FreeBackBuffers() {
   for (auto& b : g_backBuffers) {
-    if (b.mem) {
-      SelectObject(b.mem, b.oldBmp);
-      DeleteObject(b.bmp);
-      DeleteDC(b.mem);
-    }
+    if (b.mem) { SelectObject(b.mem, b.oldBmp); DeleteObject(b.bmp); DeleteDC(b.mem); }
+    if (b.maskMem) { SelectObject(b.maskMem, b.maskOldBmp); DeleteObject(b.maskBmp); DeleteDC(b.maskMem); }
   }
   g_backBuffers.clear();
 }
@@ -2358,7 +2382,7 @@ bool EnsureGdiplus() {
 Gdiplus::Graphics* g_paintGraphics = nullptr;
 HDC g_paintGraphicsDc = nullptr;
 void ConfigureGraphics(Gdiplus::Graphics* g) {
-  // 4.0.2 hi-DPI nitido: AA alta qualita', pixel offset HQ,
+  // 4.1.0 hi-DPI nitido: AA alta qualita', pixel offset HQ,
   // compositing/interpolazione HQ (favicon/icone bicubiche). Costo
   // contenuto dai dirty rect; niente supersampling 2x dell'intera
   // chrome (4x pixel su aurora/gradienti, ClearType perso e rischio
@@ -2410,33 +2434,146 @@ void AddRoundedPath(Gdiplus::GraphicsPath& path, Gdiplus::RectF r,
   path.AddArc(r.X, r.Y + r.Height - d, d, d, 90, 90);
   path.CloseFigure();
 }
+
+// --- Alpha mask vero Liquid Glass (4.1.0) ---
+// Il paint colore resta GDI/GDI+; una mask DIB parallela registra
+// alpha reale: superfici glass ~130-228, testo/icone/bordi 255,
+// fuori pannelli overlay 0. Painter compone BGRA premultiplied e
+// presenta via DirectComposition sopra DWM acrylic. Fallback opaco:
+// mask ignorata, BitBlt classico.
+HDC g_maskDc = nullptr;
+HDC g_maskColorDc = nullptr;
+Gdiplus::Graphics* g_maskGraphics = nullptr;
+bool MaskActive(HDC dc) { return g_trueGlass && g_maskDc && dc == g_maskColorDc; }
+void MaskFillRect(HDC dc, RECT r, int alpha, int radius = -1) {
+  if (!MaskActive(dc) || alpha <= 0 || r.right <= r.left || r.bottom <= r.top) return;
+  alpha = std::max(0, std::min(255, alpha));
+  if (g_maskGraphics) {
+    Gdiplus::SolidBrush brush(Gdiplus::Color((BYTE)alpha, 255, 255, 255));
+    if (radius >= 0) {
+      Gdiplus::GraphicsPath path;
+      AddRoundedPath(path, Gdiplus::RectF((float)r.left, (float)r.top,
+          (float)(r.right-r.left), (float)(r.bottom-r.top)), (float)radius);
+      g_maskGraphics->FillPath(&brush, &path);
+    } else {
+      g_maskGraphics->FillRectangle(&brush, (float)r.left, (float)r.top,
+          (float)(r.right-r.left), (float)(r.bottom-r.top));
+    }
+  }
+}
+void MaskStrokeRoundRect(HDC dc, RECT r, int radius, int width, int alpha) {
+  if (!MaskActive(dc) || alpha <= 0) return;
+  if (g_maskGraphics) {
+    float bw = std::max(1.0f, (float)width);
+    Gdiplus::RectF rf((float)r.left, (float)r.top,
+        (float)(r.right-r.left), (float)(r.bottom-r.top));
+    rf.Inflate(-bw/2.0f, -bw/2.0f);
+    Gdiplus::GraphicsPath path;
+    AddRoundedPath(path, rf, std::max(0.0f, (float)radius - bw/2.0f));
+    Gdiplus::Pen pen(Gdiplus::Color((BYTE)std::min(255,alpha),255,255,255), bw);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    g_maskGraphics->DrawPath(&pen, &path);
+  }
+}
+void MaskEllipse(HDC dc, RECT r, int alpha, int borderW = 0) {
+  if (!MaskActive(dc) || alpha <= 0) return;
+  if (g_maskGraphics) {
+    Gdiplus::RectF rf((float)r.left,(float)r.top,(float)(r.right-r.left),(float)(r.bottom-r.top));
+    if (borderW > 0) {
+      float bw = std::max(1.0f,(float)borderW);
+      rf.Inflate(-bw/2.0f,-bw/2.0f);
+      Gdiplus::Pen pen(Gdiplus::Color(255,255,255,255), bw);
+      g_maskGraphics->DrawEllipse(&pen, rf);
+    } else {
+      Gdiplus::SolidBrush brush(Gdiplus::Color((BYTE)std::min(255,alpha),255,255,255));
+      g_maskGraphics->FillEllipse(&brush, rf);
+    }
+  }
+}
+void MaskLine(HDC dc, int x1,int y1,int x2,int y2,int width) {
+  if (!MaskActive(dc) || !g_maskGraphics) return;
+  Gdiplus::Pen pen(Gdiplus::Color(255,255,255,255), (float)std::max(1,width));
+  pen.SetStartCap(Gdiplus::LineCapRound); pen.SetEndCap(Gdiplus::LineCapRound);
+  pen.SetLineJoin(Gdiplus::LineJoinRound);
+  g_maskGraphics->DrawLine(&pen,(float)x1,(float)y1,(float)x2,(float)y2);
+}
+void MaskArc(HDC dc, RECT r, float start,float sweep,int width) {
+  if (!MaskActive(dc) || !g_maskGraphics) return;
+  Gdiplus::Pen pen(Gdiplus::Color(255,255,255,255), (float)std::max(1,width));
+  pen.SetStartCap(Gdiplus::LineCapRound); pen.SetEndCap(Gdiplus::LineCapRound);
+  g_maskGraphics->DrawArc(&pen,(float)r.left,(float)r.top,
+      (float)(r.right-r.left),(float)(r.bottom-r.top),start,sweep);
+}
+void MaskPolygon(HDC dc, const POINT* pts,int n) {
+  if (!MaskActive(dc) || !g_maskGraphics || n<2) return;
+  std::vector<Gdiplus::PointF> gp; gp.reserve((size_t)n);
+  for(int i=0;i<n;++i) gp.push_back(Gdiplus::PointF((float)pts[i].x,(float)pts[i].y));
+  Gdiplus::GraphicsPath path; path.AddPolygon(gp.data(),n);
+  Gdiplus::SolidBrush brush(Gdiplus::Color(255,255,255,255));
+  g_maskGraphics->FillPath(&brush,&path);
+  Gdiplus::Pen pen(Gdiplus::Color(255,255,255,255),1.0f);
+  g_maskGraphics->DrawPath(&pen,&path);
+}
 struct Painter {
+  HWND hwnd = nullptr;
   HDC dc = nullptr;
   HDC mem = nullptr;
+  RECT client{};
   RECT dirty{};
+  BackBuffer* bb = nullptr;
   std::unique_ptr<Gdiplus::Graphics> graphics;
-  Painter(HWND hwnd, HDC paintDc, const RECT& client, const RECT& dirtyIn,
+  std::unique_ptr<Gdiplus::Graphics> maskGraphics;
+  Painter(HWND hwndIn, HDC paintDc, const RECT& clientIn, const RECT& dirtyIn,
           const RECT* clipIn = nullptr) {
+    hwnd = hwndIn;
     dc = paintDc;
+    client = clientIn;
     dirty = clipIn ? *clipIn : dirtyIn;
     if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
       dirty = client;
-    BackBuffer* bb = GetBackBuffer(hwnd, paintDc, (int)client.right,
-                                   (int)client.bottom);
+    bb = GetBackBuffer(hwnd, paintDc, (int)client.right,
+                       (int)client.bottom);
     mem = bb->mem;
     SelectClipRgn(mem, nullptr);
     IntersectClipRect(mem, dirty.left, dirty.top, dirty.right, dirty.bottom);
     SetBkMode(mem, TRANSPARENT);
+    if (g_trueGlass && bb->bits && bb->maskBits) {
+      // Pulisci solo dirty: colore tinta neutra, alpha 0. Le forme
+      // glass/testo rialzano alpha via mask; fuori pannelli resta
+      // trasparente vero (desktop/acrylic o pagina sotto).
+      RECT in{};
+      if (IntersectRect(&in, &dirty, &client)) {
+        for (int y = in.top; y < in.bottom; ++y) {
+          uint8_t* c = bb->bits + ((size_t)y * bb->w + in.left) * 4;
+          uint8_t* m = bb->maskBits + ((size_t)y * bb->w + in.left) * 4;
+          for (int x = in.left; x < in.right; ++x, c += 4, m += 4) {
+            c[0] = GetBValue(g_pal.strip); c[1] = GetGValue(g_pal.strip);
+            c[2] = GetRValue(g_pal.strip); c[3] = 255;
+            m[0] = m[1] = m[2] = 0; m[3] = 255;
+          }
+        }
+      }
+      SelectClipRgn(bb->maskMem, nullptr);
+      IntersectClipRect(bb->maskMem, dirty.left, dirty.top, dirty.right, dirty.bottom);
+      SetBkMode(bb->maskMem, TRANSPARENT);
+      g_maskDc = bb->maskMem;
+      g_maskColorDc = mem;
+    }
     if (EnsureGdiplus()) {
       graphics.reset(new Gdiplus::Graphics(mem));
       ConfigureGraphics(graphics.get());
-      // Clip GDI+ allineato al dirty rect: le forme AA fuori area
-      // non costano e non sporcano il back-buffer.
       graphics->SetClip(Gdiplus::RectF((float)dirty.left, (float)dirty.top,
                                        (float)(dirty.right - dirty.left),
                                        (float)(dirty.bottom - dirty.top)));
       g_paintGraphics = graphics.get();
       g_paintGraphicsDc = mem;
+      if (g_trueGlass && bb->maskMem) {
+        maskGraphics.reset(new Gdiplus::Graphics(bb->maskMem));
+        ConfigureGraphics(maskGraphics.get());
+        maskGraphics->SetClip(Gdiplus::RectF((float)dirty.left, (float)dirty.top,
+            (float)(dirty.right-dirty.left), (float)(dirty.bottom-dirty.top)));
+        g_maskGraphics = maskGraphics.get();
+      }
     }
   }
   ~Painter() {
@@ -2446,9 +2583,44 @@ struct Painter {
     }
     if (graphics) graphics->Flush(Gdiplus::FlushIntentionSync);
     graphics.reset();
-    BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left,
-           dirty.bottom - dirty.top, mem, dirty.left, dirty.top, SRCCOPY);
+    if (maskGraphics) maskGraphics->Flush(Gdiplus::FlushIntentionSync);
+    maskGraphics.reset();
+    g_maskGraphics = nullptr;
+    g_maskDc = nullptr;
+    g_maskColorDc = nullptr;
+    bool presented = false;
+    if (g_trueGlass && bb && bb->bits && bb->maskBits &&
+        client.right > 0 && client.bottom > 0) {
+      int w = (int)client.right, h = (int)client.bottom;
+      std::vector<uint8_t> bgra((size_t)w * h * 4);
+      for (int y = 0; y < h; ++y) {
+        const uint8_t* c = bb->bits + (size_t)y * bb->w * 4;
+        const uint8_t* m = bb->maskBits + (size_t)y * bb->w * 4;
+        uint8_t* o = bgra.data() + (size_t)y * w * 4;
+        for (int x = 0; x < w; ++x, c += 4, m += 4, o += 4) {
+          int a = std::max((int)m[0], std::max((int)m[1], (int)m[2]));
+          if (a < 4) a = 0;
+          o[0] = (uint8_t)(c[0] * a / 255);
+          o[1] = (uint8_t)(c[1] * a / 255);
+          o[2] = (uint8_t)(c[2] * a / 255);
+          o[3] = (uint8_t)a;
+        }
+      }
+      GdiFlush();
+      presented = (hwnd == g_hwnd)
+          ? g_glassPresenter.PresentMain(bgra.data(), w, h, w * 4)
+          : g_glassPresenter.PresentOverlay(bgra.data(), w, h, w * 4);
+      if (!presented)
+        LogLine("LiquidGlass: present fallita " + g_glassPresenter.lastError);
+    }
+    if (!presented) {
+      // Fallback opaco (o DComp assente): mai finestra invisibile se
+      // la finestra e' stata creata con redirection bitmap.
+      BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left,
+             dirty.bottom - dirty.top, mem, dirty.left, dirty.top, SRCCOPY);
+    }
     SelectClipRgn(mem, nullptr);
+    if (bb && bb->maskMem) SelectClipRgn(bb->maskMem, nullptr);
   }
 };
 // Cache brush/pen (3.0.3): prima ogni primitiva creava e distruggeva
@@ -2478,9 +2650,11 @@ void ClearGdiCaches() {
   g_penCache.clear();
 }
 void FillRectC(HDC dc, const RECT& r, COLORREF c) {
+  MaskFillRect(dc, r, 255);
   FillRect(dc, &r, BrushC(c));
 }
 void FillRectAlphaC(HDC dc, RECT r, COLORREF c, int alpha) {
+  MaskFillRect(dc, r, alpha);
   ShapeGraphics sg(dc);
   // Fallback senza GDI+: mai riempimento pieno al posto di un alpha
   // (velo modale/ombre diventerebbero nero solido). Meglio niente.
@@ -2496,6 +2670,8 @@ void RoundRectAlphaC(HDC dc, RECT r, int radius, COLORREF fill, int alpha,
                      COLORREF border = CLR_INVALID, int borderW = 1,
                      int borderAlpha = 255) {
   if (r.right <= r.left || r.bottom <= r.top) return;
+  MaskFillRect(dc, r, alpha, radius);
+  if (border != CLR_INVALID) MaskStrokeRoundRect(dc, r, radius, borderW, borderAlpha);
   ShapeGraphics sg(dc);
   if (!sg) {
     // Alpha ignorata dal GDI classico: con alpha bassa salta il
@@ -2571,6 +2747,8 @@ void SoftShadow(HDC dc, RECT r, int radius, int blur = -1,
 void CircleAlphaC(HDC dc, RECT r, COLORREF fill, int alpha,
                   COLORREF border = CLR_INVALID, int borderW = 1) {
   if (r.right <= r.left || r.bottom <= r.top) return;
+  MaskEllipse(dc, r, alpha);
+  if (border != CLR_INVALID) MaskEllipse(dc, r, 255, borderW);
   ShapeGraphics sg(dc);
   if (!sg) {
     HGDIOBJ oldB = SelectObject(
@@ -2602,6 +2780,7 @@ void CircleC(HDC dc, RECT r, COLORREF fill, COLORREF border = CLR_INVALID,
   CircleAlphaC(dc, r, fill, HoverAlphaFor(r, fill), border, borderW);
 }
 void LineC(HDC dc, int x1, int y1, int x2, int y2, COLORREF c, int w = 2) {
+  MaskLine(dc, x1, y1, x2, y2, std::max(1, S(w)));
   ShapeGraphics sg(dc);
   float width = (float)std::max(1, S(w));
   if (!sg) {
@@ -2620,6 +2799,7 @@ void LineC(HDC dc, int x1, int y1, int x2, int y2, COLORREF c, int w = 2) {
 }
 void ArcC(HDC dc, RECT r, float startDeg, float sweepDeg, COLORREF c,
           int w = 2) {
+  MaskArc(dc, r, startDeg, sweepDeg, std::max(1, S(w)));
   ShapeGraphics sg(dc);
   float width = (float)std::max(1, S(w));
   if (!sg) {
@@ -2648,6 +2828,7 @@ void ArcC(HDC dc, RECT r, float startDeg, float sweepDeg, COLORREF c,
                 startDeg, sweepDeg);
 }
 void EllipseOutlineC(HDC dc, RECT r, COLORREF c, int w = 1) {
+  MaskEllipse(dc, r, 255, std::max(1, S(w)));
   ShapeGraphics sg(dc);
   float width = (float)std::max(1, S(w));
   if (!sg) {
@@ -2666,7 +2847,7 @@ void EllipseOutlineC(HDC dc, RECT r, COLORREF c, int w = 1) {
   rf.Inflate(-width / 2.0f, -width / 2.0f);
   sg.g->DrawEllipse(&pen, rf);
 }
-// Allineamento ottico testo (4.0.2). Causa radice del feedback
+// Allineamento ottico testo (4.1.0). Causa radice del feedback
 // "testo tutto messo male": Poppins ha metriche verticali enormi
 // (ascender 1.05em, descender 0.35em, winAscent/Descent 1.135/0.627em),
 // quindi la line-box GDI e' ~1.5-1.76em. DrawText DT_VCENTER centra
@@ -2697,8 +2878,8 @@ RECT OpticalTextRect(HDC dc, RECT r, int px, int weight, UINT flags) {
       r.top -= grow / 2;
       r.bottom += grow - grow / 2;
     }
-    // 4.0.2 feedback reale: testo troppo appiccicato sopra. La
-    // correzione 4.0.2 alzava ancora di 0.05em; ora baseline ottica
+    // 4.1.0 feedback reale: testo troppo appiccicato sopra. La
+    // correzione 4.1.0 alzava ancora di 0.05em; ora baseline ottica
     // piu' bassa di 0.09em (delta visibile ~0.14em) in ogni rect.
     int shift = std::max(1, (int)std::lround(em * 0.09));
     r.top += shift; r.bottom += shift;
@@ -2719,6 +2900,16 @@ void DrawTextOptical(HDC dc, const std::wstring& text, RECT r, COLORREF c,
   RECT rr = OpticalTextRect(dc, r, px, weight, flags);
   DrawTextW(dc, text.c_str(), -1, &rr, flags);
   SelectObject(dc, old);
+  if (MaskActive(dc)) {
+    // Copertura glifi opaca nella mask (stesso rect ottico/font):
+    // testo mai traslucido/ghost sopra acrylic.
+    SetBkMode(g_maskDc, TRANSPARENT);
+    SetTextColor(g_maskDc, RGB(255,255,255));
+    HGDIOBJ mold = SelectObject(g_maskDc, Font(px, weight));
+    RECT mr = rr;
+    DrawTextW(g_maskDc, text.c_str(), -1, &mr, flags);
+    SelectObject(g_maskDc, mold);
+  }
 }
 void TextC(HDC dc, const std::wstring& text, RECT r, COLORREF c, int px,
            int weight = FW_NORMAL, UINT flags = DT_LEFT | DT_VCENTER |
@@ -2749,6 +2940,7 @@ int TextWidth(HDC dc, const std::wstring& text, int px, int weight) {
 }
 void PolygonC(HDC dc, const POINT* pts, int n, COLORREF fill) {
   if (n < 2) return;
+  MaskPolygon(dc, pts, n);
   ShapeGraphics sg(dc);
   if (!sg) {
     HGDIOBJ oldB = SelectObject(dc, BrushC(fill));
@@ -3577,6 +3769,7 @@ void DrawExtIcon(HDC dc, const ExtensionItem& e, RECT r) {
     }
   }
   if (bmp) {
+    MaskFillRect(dc, r, 255, S(4));
     BITMAP bm{};
     GetObject(bmp, sizeof(bm), &bm);
     if (bm.bmWidth > 0 && bm.bmHeight > 0) {
@@ -3612,6 +3805,7 @@ void IconPuzzle(HDC dc, RECT r, COLORREF c) {
 void DrawFavicon(HDC dc, const std::string& url, RECT r) {
   auto it = g_faviconCache.find(url);
   if (it != g_faviconCache.end() && it->second) {
+    MaskFillRect(dc, r, 255, S(4));
     static std::map<HBITMAP, SIZE> dims;
     auto dit = dims.find(it->second);
     SIZE sz{};
@@ -4407,7 +4601,7 @@ RECT CenteredEditRect(RECT r) {
   // pillola, deterministici) che da' focus al campo.
   int height = std::max(1L, r.bottom - r.top);
   int line = std::min(height, EditLineHeightPx());
-  // 4.0.2: testo EDIT troppo alto nella pillola: striscia abbassata
+  // 4.1.0: testo EDIT troppo alto nella pillola: striscia abbassata
   // di 2px logici (prima -1), stessa baseline ottica del testo paint.
   int top = r.top + (height - line) / 2 + S(2);
   return RECT{r.left, top, r.right, top + line};
@@ -4831,7 +5025,7 @@ void PaintCaptionButtons(HDC dc) {
     (void)tips;
   }
 }
-// Liquid Glass simulato (4.0.2): DWM acrylic e' richiesto, ma il
+// Liquid Glass simulato (4.1.0): DWM acrylic e' richiesto, ma il
 // backbuffer GDI e' opaco, quindi niente vera trasparenza desktop.
 // Simulazione dichiarata: aurora colorata morbida dietro superfici
 // traslucide, gradiente, highlight speculare superiore, bordo
@@ -4846,6 +5040,8 @@ COLORREF AuroraColor(int i) {
 void PaintAuroraBackdrop(HDC dc, RECT r, const RECT& dirty) {
   RECT in{};
   if (!IntersectRect(&in, &r, &dirty)) return;
+  // Alpha reale shell: DWM acrylic/desktop dietro (4.1.0).
+  MaskFillRect(dc, in, g_pal.light ? 132 : 150);
   ShapeGraphics sg(dc);
   if (!sg) { FillRectC(dc, in, g_pal.strip); return; }
   Gdiplus::LinearGradientBrush grad(
@@ -4875,6 +5071,7 @@ void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
                       int alpha, bool strong) {
   if (r.right <= r.left || r.bottom <= r.top) return;
   radius = std::max(S(6), std::min(radius, (int)(r.bottom-r.top)/2));
+  MaskFillRect(dc, r, std::min(alpha, 228), radius);
   ShapeGraphics sg(dc);
   if (!sg) {
     RoundRectAlphaC(dc, r, radius, base, 255, g_pal.border, 1);
@@ -5394,7 +5591,8 @@ void PaintNewTab(HDC dc, RECT content) {
   // prima 48 bande + migliaia di punti ridisegnati a ogni paint.
   int bw = std::max(1L, content.right - content.left);
   int bh = std::max(1L, content.bottom - content.top);
-  std::string bgKey = "liquid402" + g_settings.newTabBg + ColorHex(g_pal.ntBg1) +
+  MaskFillRect(dc, content, 232);
+  std::string bgKey = "liquid410" + g_settings.newTabBg + ColorHex(g_pal.ntBg1) +
                       ColorHex(g_pal.ntBg2) + ColorHex(AccentColor()) +
                       (g_pal.light ? "light" : "dark");
   if (g_ntBgBmp && g_ntBgW == bw && g_ntBgH == bh &&
@@ -7535,7 +7733,8 @@ void PaintOverlay(HDC paintDc, const RECT& dirty) {
   // per ombre/angoli dei pannelli flottanti.
   bool underlyingPaints = active && active->kind != TabKind::Web &&
                           !g_fullscreen;
-  if (!underlyingPaints) FillRectC(dc, dirty, g_pal.strip);
+  // Vero glass: fuori pannelli alpha 0, pagina sotto visibile.
+  if (!underlyingPaints && !g_trueGlass) FillRectC(dc, dirty, g_pal.strip);
   g_paintDirty = dirty;
   bool underlying = active && active->kind != TabKind::Web &&
                     RectsIntersect(dirty, content);
@@ -7790,10 +7989,12 @@ HWND MakeEdit(HWND parent, const wchar_t* placeholder, int id,
   SetWindowTheme(h, EffectiveLight() ? L"Explorer" : L"DarkMode_Explorer",
                  nullptr);
   SetEditMargins(h);
-  // Address/ricerca: placeholder disegnato da noi in WM_PAINT subclass
-  // (cue banner Win32 poteva restare invisibile/clippato con Poppins).
-  SendMessageW(h, EM_SETCUEBANNER, id == 1 || id == 2 ? FALSE : TRUE,
-               (LPARAM)placeholder);
+  // Address/ricerca: placeholder disegnato SOLO da noi in WM_PAINT.
+  // EM_SETCUEBANNER con wParam=FALSE NON lo rimuove: significa
+  // "mostralo solo senza focus" (bug ghost 4.1.0, cue nativo +
+  // placeholder nostro sfalsati). Per id 1/2 cue banner vuoto.
+  SendMessageW(h, EM_SETCUEBANNER, TRUE,
+               (LPARAM)(id == 1 || id == 2 ? L"" : placeholder));
   SetWindowSubclass(h, EditSubclassProc, 1, (DWORD_PTR)id);
   g_allControls.push_back(h);
   g_editControls.push_back(h);
@@ -7962,8 +8163,10 @@ void RefreshComboItems() {
     const std::wstring& shown = TrW(std::wstring(text));
     SendMessageW(h, EM_SETCUEBANNER, TRUE, (LPARAM)shown.c_str());
   };
-  cue(g_addressEdit, L"Cerca o scrivi un indirizzo");
-  cue(g_ntSearchEdit, L"Cerca o scrivi un indirizzo");
+  // Mai cue nativo su address/ricerca: placeholder nostro unico
+  // (RefreshComboItems lo reimpostava e ricreava il ghost 4.1.0).
+  if (g_addressEdit) SendMessageW(g_addressEdit, EM_SETCUEBANNER, TRUE, (LPARAM)L"");
+  if (g_ntSearchEdit) SendMessageW(g_ntSearchEdit, EM_SETCUEBANNER, TRUE, (LPARAM)L"");
   cue(g_homepageEdit, L"https://esempio.it");
   cue(g_whitelistEdit, L"esempio.it");
   cue(g_modalNameEdit, L"Es. Twitch");
@@ -8025,6 +8228,19 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
                              LPARAM lParam);
 }  // namespace nativeui
 
+bool NativeProbeTrueGlass() {
+  using namespace nativeui;
+  if (!g_trueGlassProbed) {
+    g_trueGlassProbed = true;
+    g_glassPresenter.SetLogCallback(
+        [](const std::string& m) { LogLine(m); });
+    g_trueGlass = g_glassPresenter.Probe();
+    LogLine(std::string("LiquidGlass probe D3D11/DComp=") +
+            (g_trueGlass ? "ok" : "non disponibile, fallback opaco ") +
+            g_glassPresenter.lastError);
+  }
+  return g_trueGlass;
+}
 void NativeCreateControls() {
   using namespace nativeui;
   RefreshPalette();
@@ -8037,7 +8253,8 @@ void NativeCreateControls() {
   oc.lpszClassName = L"FraBrowserOverlay";
   RegisterClassW(&oc);
   RECT client = ClientRect(g_hwnd);
-  g_overlay = CreateWindowExW(0, oc.lpszClassName, nullptr,
+  g_overlay = CreateWindowExW(
+      g_trueGlass ? WS_EX_NOREDIRECTIONBITMAP : 0, oc.lpszClassName, nullptr,
                               WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0,
                               0, client.right, client.bottom, g_hwnd, nullptr,
                               g_instance, nullptr);
@@ -8048,7 +8265,7 @@ void NativeCreateControls() {
   tc.lpszClassName = L"FraBrowserTooltip";
   RegisterClassW(&tc);
   g_tooltip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
-                                  WS_EX_NOACTIVATE,
+                                  WS_EX_NOACTIVATE | WS_EX_LAYERED,
                               tc.lpszClassName, nullptr, WS_POPUP, 0, 0, 10,
                               10, g_hwnd, nullptr, g_instance, nullptr);
   g_addressEdit = MakeEdit(g_hwnd, L"Cerca o scrivi un indirizzo", 1);
@@ -8095,8 +8312,16 @@ void NativeCreateControls() {
                                 {L"Bug", L"Idea / funzione", L"Altro"});
   RefreshComboItems();
   SyncCombos();
-  // Ombra DWM con titlebar integrata.
-  MARGINS margins{0, 0, 1, 0};
+  if (g_tooltip) SetLayeredWindowAttributes(g_tooltip, 0, 242, LWA_ALPHA);
+  if (g_trueGlass) {
+    bool attached = g_glassPresenter.Attach(g_hwnd, g_overlay);
+    LogLine(std::string("LiquidGlass DComp attach=") +
+            (attached ? "ok" : "FALLITO ") + g_glassPresenter.lastError);
+    if (!attached) g_trueGlass = false;  // probe ok ma attach no: log esplicito
+  }
+  // Vero glass: frame esteso a tutta client area, DWM acrylic dietro
+  // alpha DComp. Fallback: solo ombra/titlebar integrata.
+  MARGINS margins = g_trueGlass ? MARGINS{-1, -1, -1, -1} : MARGINS{0, 0, 1, 0};
   DwmExtendFrameIntoClientArea(g_hwnd, &margins);
   BOOL dark = EffectiveLight() ? FALSE : TRUE;
   DwmSetWindowAttribute(g_hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark,
@@ -10697,7 +10922,7 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
       HDC dc = GetDC(hwnd);
       RECT rc = ClientRect(hwnd);
       rc.left += S(2); rc.right -= S(2);
-      TextC(dc, L"Cerca o scrivi un indirizzo", rc, g_pal.muted, 14,
+      TextC(dc, L"Cerca o scrivi un indirizzo", rc, g_pal.muted, 15,
             FW_NORMAL, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       ReleaseDC(hwnd, dc);
     }

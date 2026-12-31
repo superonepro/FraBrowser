@@ -1,4 +1,4 @@
-// FraBrowser 4.0.2 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 4.1.0 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -54,8 +54,9 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "updater_logic.h"
 #include "perf_logic.h"
 #include "zen_layout_logic.h"
+#include "liquid_glass_presenter.h"
 
-const char* const kAppVersion = "4.0.2";
+const char* const kAppVersion = "4.1.0";
 
 namespace {
 
@@ -658,7 +659,7 @@ struct Settings {
   std::string searchEngine = "google";
   std::string homepage;
   std::string startup = "newtab";  // newtab/session/homepage
-  std::string theme = "light";     // 4.0.2 Liquid Glass chiaro (dark/light/system)
+  std::string theme = "light";     // 4.1.0 Liquid Glass chiaro (dark/light/system)
   int zoom = 100;
   bool adblock = true;
   bool cosmetic = true;
@@ -672,7 +673,7 @@ struct Settings {
   bool prewarmEngine = true;  // 3.5.6: environment WebView2 in idle/intent
   bool autoUpdateCheck = true;
   bool bookmarksBar = false;
-  bool sidebarCompact = false;  // 4.0.2 sidebar Zen compatta
+  bool sidebarCompact = false;  // 4.1.0 sidebar Zen compatta
   bool liquidGlass401 = false; // migrazione tema chiaro una tantum
   std::string customSearch;  // template con %s
   std::string secureDns = "off";  // off/cloudflare/google/quad9
@@ -797,6 +798,7 @@ void NativeSetFullscreenFlag(bool fs);
 RECT NativeContentRectPx(int cw, int ch, bool fullscreen);
 int NativeContentRadiusPx();
 void NativeLoadData();
+bool NativeProbeTrueGlass();
 void NativeCreateControls();
 void NativeStartBrowser();
 void NativeOpenExternalUrl(const std::string& url);
@@ -1432,7 +1434,7 @@ void ApplySettingsJson(const Json& settings) {
         std::max(0, std::min(28, (int)settings.GetNum("cornerRadius", 16)));
   g_settings.density = settings.GetStr("density", g_settings.density);
   g_settings.liquidGlass401 = settings.GetBool("liquidGlass401", false);
-  // 4.0.2: rivoluzione Liquid Glass chiaro confermata da Valerio.
+  // 4.1.0: rivoluzione Liquid Glass chiaro confermata da Valerio.
   // Migrazione esplicita una tantum per profilo: tema chiaro se non
   // c'e' un tema personalizzato; dati/cookie intatti. Dopo, qualunque
   // scelta tema dell'utente viene rispettata (flag salvato).
@@ -2175,7 +2177,7 @@ HWND CreateContainer() {
 // Rettangolo contenuto sotto la toolbar, con fallback se il layout
 // inviato dalla UI non e' ancora arrivato o e' implausibile.
 RECT ContentRect(int cw, int ch, bool fullscreen) {
-  // 4.0.2: stessa geometria Zen della UI (sidebar + card flottante).
+  // 4.1.0: stessa geometria Zen della UI (sidebar + card flottante).
   return NativeContentRectPx(cw, ch, fullscreen);
 }
 void LayoutTabs() {
@@ -3055,7 +3057,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.0.2", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3503,7 +3505,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/4.0.2 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/4.1.0 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -5368,7 +5370,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.0.2 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.1.0 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6634,7 +6636,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.0.2 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.1.0 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -7064,7 +7066,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.0.2",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.0",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7588,8 +7590,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-4.0.2.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.0.2.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-4.1.0.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.1.0.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -7649,7 +7651,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   const int winH = wr.bottom - wr.top;
   const int x = std::max(0, (GetSystemMetrics(SM_CXSCREEN) - winW) / 2);
   const int y = std::max(0, (GetSystemMetrics(SM_CYSCREEN) - winH) / 2);
-  g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"FraBrowser", style, x, y,
+  bool trueGlass = NativeProbeTrueGlass();
+  g_hwnd = CreateWindowExW(trueGlass ? WS_EX_NOREDIRECTIONBITMAP : 0,
+                           wc.lpszClassName, L"FraBrowser", style, x, y,
                            winW, winH, nullptr, nullptr, instance, nullptr);
   if (!g_hwnd) { CoUninitialize(); return 1; }
   NativeCreateControls();
