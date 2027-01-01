@@ -15,7 +15,7 @@ body.light{
  --card:#ffffff; --input:#f1f3f4; --accent:#444746; --shadow:rgba(60,64,67,.30);
 }
 *{box-sizing:border-box;margin:0;padding:0;font-family:'Segoe UI',Roboto,system-ui,Arial,sans-serif}
-body{background:var(--strip);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;font-size:13px;
+body{background:transparent;color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;font-size:13px;
  transition:background-color .3s ease,color .3s ease}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -82,7 +82,7 @@ body{background:var(--strip);color:var(--text);height:100vh;display:flex;flex-di
  background:linear-gradient(90deg,transparent,var(--text),transparent);
  animation:loadslide 1.15s var(--ease) infinite}
 /* --- Viste --- */
-#views{flex:1;position:relative;background:var(--toolbar);transition:background-color .3s ease}
+#views{flex:1;position:relative;background:transparent;transition:background-color .3s ease}
 /* Schede native WebView2: controller figlio sotto la toolbar, posizionato
    dal nativo in base al layout inviato dal JS; #views resta lo sfondo
    per impostazioni e pannelli. */
@@ -273,6 +273,80 @@ body:not(.light) .wl-item+.wl-item{border-top-color:#3c4043}
 .wl-item button:active{transform:scale(.82)}
 #listMsg{color:var(--muted);font-size:13px;padding:0 20px 14px;display:none}
 #listMsg.show{display:block;animation:rise .3s var(--ease) both}
+/* --- Nuova scheda nella UI (2.1.5: nessun controller WebView separato) --- */
+#newtabPage{position:absolute;inset:0;z-index:5;overflow-y:auto;display:none;
+ background:radial-gradient(rgba(232,234,237,.045) 1px,transparent 1.4px),
+  radial-gradient(1100px 620px at 50% -12%,#34363a 0%,#26272a 46%,#202124 78%);
+ background-size:26px 26px,100% 100%;color:var(--text)}
+body.light #newtabPage{background:radial-gradient(rgba(32,33,36,.05) 1px,transparent 1.4px),
+  radial-gradient(1100px 620px at 50% -12%,#ffffff 0%,#f4f5f7 52%,#e9ebee 100%);
+ background-size:26px 26px,100% 100%}
+#newtabPage.open{display:block}
+.nt-inner{min-height:100%;display:flex;flex-direction:column;align-items:center;
+ justify-content:center;gap:30px;padding:40px 16px 90px}
+.nt-logo-wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
+.nt-logo-mark{width:76px;height:76px;border-radius:22px;display:flex;align-items:center;justify-content:center;
+ background:linear-gradient(145deg,#4a4d51,#2b2c2f);box-shadow:0 10px 28px var(--shadow),inset 0 1px 0 rgba(255,255,255,.14);
+ transition:transform .35s var(--spring)}
+.nt-logo-mark:hover{transform:translateY(-3px) rotate(-3deg) scale(1.04)}
+.nt-logo-mark svg{width:44px;height:44px}
+.nt-logo{font-size:56px;font-weight:500;letter-spacing:-1.5px;line-height:1}
+.nt-logo span{color:var(--muted)}
+#ntGreeting{text-align:center}
+#ntGreeting .hello{font-size:21px;font-weight:500}
+#ntGreeting .when{color:var(--muted);font-size:14px;margin-top:5px;text-transform:capitalize}
+#ntSearch{display:flex;align-items:center;gap:12px;width:min(580px,88vw);height:52px;
+ background:var(--pill);border:1px solid transparent;border-radius:28px;padding:0 22px;
+ box-shadow:0 2px 8px var(--shadow);transition:box-shadow .28s var(--ease),transform .28s var(--ease),border-color .25s ease}
+body.light #ntSearch{background:#ffffff}
+#ntSearch:hover{box-shadow:0 4px 16px var(--shadow);transform:translateY(-1px)}
+#ntSearch:focus-within{border-color:var(--border);box-shadow:0 8px 28px var(--shadow);transform:scale(1.015)}
+#ntSearch svg{width:20px;height:20px;fill:var(--muted);flex:none}
+#ntQ{flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:16px;min-width:0}
+#ntQ::placeholder{color:var(--muted)}
+#ntShortcuts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;max-width:720px}
+.nt-tile{position:relative;width:104px;padding:16px 4px 12px;border-radius:14px;display:flex;
+ flex-direction:column;align-items:center;gap:11px;color:inherit;text-decoration:none;font-size:13px;
+ cursor:pointer;transition:background-color .18s ease,transform .22s var(--spring)}
+.nt-tile:hover{background:var(--hover);transform:translateY(-4px)}
+.nt-tile:active{transform:translateY(-1px) scale(.96)}
+.nt-circle{position:relative;width:56px;height:56px;border-radius:50%;background:var(--toolbar);
+ display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;
+ box-shadow:0 3px 10px var(--shadow);transition:transform .25s var(--spring);overflow:hidden;flex:none}
+body.light .nt-circle{background:#f1f3f4}
+.nt-tile:hover .nt-circle{transform:scale(1.09)}
+.nt-circle .plus{font-size:28px;font-weight:400;color:var(--muted);transition:transform .3s var(--spring)}
+.nt-tile:hover .plus{transform:rotate(90deg)}
+.nt-tile .name{max-width:96px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt-tile .remove{position:absolute;top:6px;right:10px;width:20px;height:20px;border-radius:50%;
+ border:none;background:var(--toolbar);color:var(--muted);cursor:pointer;font-size:13px;
+ display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .18s ease;z-index:2}
+.nt-tile:hover .remove{opacity:1}
+.nt-hidden{display:none!important}
+#ntCustomizeBtn{position:absolute;right:20px;bottom:20px;display:flex;align-items:center;gap:8px;
+ background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:22px;
+ padding:10px 18px;font-size:13.5px;cursor:pointer;box-shadow:0 4px 16px var(--shadow);
+ transition:transform .2s var(--spring),box-shadow .25s ease}
+#ntCustomizeBtn:hover{transform:translateY(-2px);box-shadow:0 8px 24px var(--shadow)}
+#ntCustomizeBtn svg{width:15px;height:15px;fill:currentColor}
+#ntCustomizePanel{position:absolute;right:20px;bottom:72px;width:280px;background:var(--panel);
+ border:1px solid var(--border);border-radius:16px;box-shadow:0 12px 36px var(--shadow);
+ padding:18px;z-index:10;opacity:0;visibility:hidden;transform:translateY(10px) scale(.97);
+ transform-origin:bottom right;pointer-events:none;
+ transition:opacity .22s ease,transform .24s var(--spring),visibility 0s linear .24s}
+#ntCustomizePanel.open{opacity:1;visibility:visible;transform:none;pointer-events:auto}
+#ntCustomizePanel h3{font-size:15px;font-weight:500;margin-bottom:14px}
+.nt-pref-row{display:flex;align-items:center;justify-content:space-between;padding:9px 0;font-size:14px}
+#ntOverlay{position:absolute;inset:0;background:rgba(0,0,0,.5);z-index:20;display:flex;
+ align-items:center;justify-content:center;opacity:0;visibility:hidden;transition:opacity .22s ease,visibility 0s linear .22s}
+#ntOverlay.open{opacity:1;visibility:visible}
+.nt-modal{width:min(380px,90vw);background:var(--panel);border:1px solid var(--border);
+ border-radius:18px;box-shadow:0 18px 48px var(--shadow);padding:24px}
+.nt-modal h3{font-size:17px;font-weight:500;margin-bottom:18px}
+.nt-modal label{display:block;font-size:12.5px;color:var(--muted);margin:0 0 6px 2px}
+.nt-modal input{width:100%;background:var(--input);color:var(--text);border:1px solid var(--border);
+ border-radius:10px;padding:11px 13px;font-size:14px;outline:none;margin-bottom:16px}
+.nt-modal .actions{display:flex;justify-content:flex-end;gap:10px;margin-top:4px}
 @media (prefers-reduced-motion:reduce){
  *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
 }
@@ -294,6 +368,44 @@ body:not(.light) .wl-item+.wl-item{border-top-color:#3c4043}
  <button class="navbtn" id="menuBtn" data-tip="Menu"><span class="update-dot"></span><svg viewBox="0 0 24 24"><path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg></button>
 </div>
 <div id="views">
+ <div id="newtabPage">
+  <div class="nt-inner">
+   <div class="nt-logo-wrap">
+    <div class="nt-logo-mark"><svg viewBox="0 0 48 48" fill="none">
+     <circle cx="24" cy="24" r="17" stroke="#e8eaed" stroke-width="3"/>
+     <path d="M24 7c5 5 5 29 0 34M24 7c-5 5-5 29 0 34M8.5 17h31M8.5 31h31" stroke="#9aa0a6" stroke-width="2.4" stroke-linecap="round"/>
+    </svg></div>
+    <div class="nt-logo">Fra<span>Browser</span></div>
+   </div>
+   <div id="ntGreeting"><div class="hello" id="ntHello">Ciao, Valerio</div>
+    <div class="when"><span id="ntDate"></span> · <span id="ntClock"></span></div></div>
+   <form id="ntSearch" autocomplete="off">
+    <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+    <input id="ntQ" placeholder="Cerca o scrivi un indirizzo" spellcheck="false">
+   </form>
+   <div id="ntShortcuts"></div>
+  </div>
+  <button id="ntCustomizeBtn">
+   <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+   Personalizza
+  </button>
+  <div id="ntCustomizePanel">
+   <h3>Personalizza Nuova scheda</h3>
+   <div class="nt-pref-row"><span>Saluto e data</span>
+    <label class="switch"><input type="checkbox" id="ntPrefGreeting"><span class="tr"></span></label></div>
+   <div class="nt-pref-row"><span>Scorciatoie</span>
+    <label class="switch"><input type="checkbox" id="ntPrefShortcuts"><span class="tr"></span></label></div>
+  </div>
+  <div id="ntOverlay"><div class="nt-modal">
+   <h3>Aggiungi scorciatoia</h3>
+   <label for="ntScName">Nome</label>
+   <input id="ntScName" placeholder="Es. Twitch" spellcheck="false">
+   <label for="ntScUrl">Indirizzo</label>
+   <input id="ntScUrl" placeholder="Es. twitch.tv" spellcheck="false">
+   <div class="actions"><button class="btn" id="ntScCancel">Annulla</button>
+    <button class="btn primary" id="ntScAdd">Aggiungi</button></div>
+  </div></div>
+ </div>
  <div id="loadbar"><div class="bar"></div></div>
  <div id="settings">
   <div class="set-wrap">
@@ -343,11 +455,14 @@ body:not(.light) .wl-item+.wl-item{border-top-color:#3c4043}
     <div class="row"><div><div class="lab">Risparmio memoria</div>
      <div class="desc">Scarta le schede inattive dopo 5 minuti: si ricaricano quando le riapri</div></div>
      <label class="switch"><input type="checkbox" id="setMemorySaver"><span class="tr"></span></label></div>
+    <div class="row"><div><div class="lab">Modalità leggera</div>
+     <div class="desc">Meno RAM: grafica software senza processo GPU separato. Consigliata su PC con poca memoria; richiede riavvio. Disattivala se i video vanno a scatti</div></div>
+     <label class="switch"><input type="checkbox" id="setLightMode"><span class="tr"></span></label></div>
     <div class="row"><div><div class="lab">Accelerazione hardware</div>
-     <div class="desc">Usa la scheda video per le pagine in WebView2. Disattivala solo se vedi glitch grafici: richiede riavvio e su alcuni PC usa più CPU</div></div>
+     <div class="desc">Usa la scheda video (processo GPU separato) quando la modalità leggera è spenta. Richiede riavvio</div></div>
      <label class="switch"><input type="checkbox" id="setHwAccel"><span class="tr"></span></label></div>
     <div class="row" id="restartRow" style="display:none"><div><div class="lab">Riavvio necessario</div>
-     <div class="desc">La modifica all'accelerazione hardware vale dal prossimo avvio</div></div>
+     <div class="desc">La modifica a modalità leggera / accelerazione hardware vale dal prossimo avvio</div></div>
      <button class="btn" id="restartBtn">Riavvia ora</button></div>
    </div>
 
@@ -475,7 +590,7 @@ const ENGINES={
 const DEFAULT_SETTINGS={searchEngine:'google',homepage:'',startup:'newtab',theme:'dark',zoom:100,
  adblock:true,cosmetic:true,shieldsMode:'standard',fingerprint:true,
  httpsUpgrade:true,blockThirdPartyCookies:true,
- memorySaver:true,hardwareAcceleration:true,autoUpdateCheck:true};
+ memorySaver:true,hardwareAcceleration:true,lightMode:true,autoUpdateCheck:true};
 let tabs=[],activeId=null,nextId=1;
 let data={history:[],bookmarks:[],session:[],
  settings:Object.assign({},DEFAULT_SETTINGS),
@@ -514,16 +629,50 @@ function saveData(){
 /* Layout: top = altezza tabs+toolbar (offsetTop di #views);
    panel = larghezza riservata a destra per pannelli/menu aperti,
    così la scheda nativa si restringe e non li copre. */
+let layoutResendTimers=[];
 function sendLayout(){
- if(fullscreen){post({type:'layout',top:0,panel:0});return}
- let panel=0;
- if(document.getElementById('shieldPanel').classList.contains('open'))
-  panel=Math.max(panel,340);
- if(document.getElementById('bookmarksPanel').classList.contains('open')||
-    document.getElementById('historyPanel').classList.contains('open'))
-  panel=Math.max(panel,360);
- if(menuEl.classList.contains('open'))panel=Math.max(panel,308);
- post({type:'layout',top:Math.round(viewsEl.offsetTop),panel});
+ if(fullscreen){post({type:'layout',top:0,overlays:[]});return}
+ const overlays=[];
+ // Margine ampio: ombre pannelli + animazione di ingresso (translateX
+ // 28px): misurare il rettangolo a meta' transizione tagliava il testo
+ // a sinistra del pannello Shields. 40px CSS coprono spostamento+ombra.
+ const add=el=>{if(!el)return;const r=el.getBoundingClientRect();
+  if(r.width>0&&r.height>0)overlays.push({x:Math.floor(r.left)-40,y:Math.floor(r.top)-40,
+   w:Math.ceil(r.width)+80,h:Math.ceil(r.height)+80})};
+ const visible=el=>{if(!el)return false;
+  const cs=getComputedStyle(el);
+  return cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0.01};
+ if(visible(menuEl))add(menuEl);
+ document.querySelectorAll('.panel').forEach(el=>{if(visible(el))add(el)});
+ if(visible(settingsEl))add(settingsEl);
+ const ntp=document.getElementById('newtabPage');
+ if(ntp&&ntp.classList.contains('open'))add(ntp);
+ const toast=document.getElementById('updateToast');
+ if(visible(toast))add(toast);
+ post({type:'layout',top:Math.round(viewsEl.offsetTop),overlays});
+ // Rimanda a transizione finita: rettangolo finale esatto, e rimuove
+ // la regione dei pannelli in chiusura solo dopo il fade.
+ layoutResendTimers.forEach(clearTimeout);layoutResendTimers=[];
+ [80,200,360].forEach(ms=>layoutResendTimers.push(setTimeout(()=>{
+  if(!fullscreen)sendLayoutFinal();
+ },ms)));
+}
+function sendLayoutFinal(){
+ const overlays=[];
+ const add=el=>{if(!el)return;const r=el.getBoundingClientRect();
+  if(r.width>0&&r.height>0)overlays.push({x:Math.floor(r.left)-40,y:Math.floor(r.top)-40,
+   w:Math.ceil(r.width)+80,h:Math.ceil(r.height)+80})};
+ const visible=el=>{if(!el)return false;
+  const cs=getComputedStyle(el);
+  return cs.visibility!=='hidden'&&parseFloat(cs.opacity)>0.01};
+ if(visible(menuEl))add(menuEl);
+ document.querySelectorAll('.panel').forEach(el=>{if(visible(el))add(el)});
+ if(visible(settingsEl))add(settingsEl);
+ const ntp=document.getElementById('newtabPage');
+ if(ntp&&ntp.classList.contains('open'))add(ntp);
+ const toast=document.getElementById('updateToast');
+ if(visible(toast))add(toast);
+ post({type:'layout',top:Math.round(viewsEl.offsetTop),overlays});
 }
 window.addEventListener('resize',sendLayout);
 /* Richieste con risposta (update-lists, clear-data): reqId + Promise, timeout 30s. */
@@ -555,11 +704,6 @@ function newTabUrl(){return 'https://frabrowser.local/newtab.html'
  +'?theme='+effectiveTheme()+'&engine='+(data.settings.searchEngine||'google')}
 function applyTheme(){
  document.body.classList.toggle('light',effectiveTheme()==='light');
- tabs.forEach(t=>{
-  if(t.kind==='web'&&isNewTabUrl(t.url)&&t.ntKey!==newTabKey()){
-   t.ntKey=newTabKey();
-   if(t.wv)t.wv.loadURL(newTabUrl());else t.url=newTabUrl();
-  }});
 }
 mq.addEventListener&&mq.addEventListener('change',()=>{if(data.settings.theme==='system')applyTheme()});
 function normalize(v){v=(v||'').trim();if(!v)return newTabUrl();
@@ -612,6 +756,8 @@ function makeTabProxy(tab){
  return proxy;
 }
 function attachTab(tab,url){
+ if(isNewTabUrl(url)){tab.kind='newtab';tab.url=url;tab.wv=null;
+  tab.title='Nuova scheda';tab.favicon='';tab.favSig='';return null}
  tab.kind='web';tab.url=url;tab.canBack=false;tab.canForward=false;tab.blocked=0;
  tab.zoomFactor=(data.settings.zoom||100)/100;
  if(isNewTabUrl(url)){
@@ -627,6 +773,9 @@ function discardInactiveTabs(){
  const now=Date.now();let changed=false;
  tabs.forEach(t=>{
   if(t.id===activeId||t.kind!=='web'||!t.wv||t.loading||t.closing)return;
+  if(now-(t.lastActive||now)>=60*1000&&!t.suspendSent){
+   t.suspendSent=true;post({type:'tab-suspend',id:t.id});
+  }
   if(now-(t.lastActive||now)<5*60*1000)return;
   try{t.url=t.wv.getURL()||t.url;t.title=t.wv.getTitle()||t.title}catch(e){}
   t.wv.remove();t.wv=null;t.discarded=true;t.blocked=0;
@@ -640,16 +789,26 @@ function animateIn(tab){
   tab.entering=false;renderTabs();
  }));
 }
-function createTab(url){
+function createTab(url,opts){
  if(url==='frabrowser://settings')return openSettings();
+ opts=opts||{};
  const id=nextId++;
  const tab={id,wv:null,kind:'web',title:'Nuova scheda',url:'',favicon:'',
-  loading:false,entering:true,closing:false,el:null,favSig:'',blocked:0,
+  loading:false,entering:!opts.lazy,closing:false,el:null,favSig:'',blocked:0,
   canBack:false,canForward:false,zoomFactor:1,
-  lastActive:Date.now(),discarded:false};
+  lastActive:Date.now(),discarded:false,suspendSent:false};
  tabs.push(tab);
- attachTab(tab,url||newTabUrl());
- activate(id);animateIn(tab);saveSession();return tab;
+ if(!url||isNewTabUrl(url)){
+  // Nuova scheda nella UI: nessun controller WebView2 separato.
+  tab.kind='newtab';tab.url=newTabUrl();tab.title='Nuova scheda';
+ }else if(opts.lazy){
+  // Scheda di sessione inattiva: controller solo alla prima attivazione.
+  tab.kind='web';tab.url=url;tab.discarded=true;
+  try{tab.title=new URL(url).hostname.replace(/^www\./,'')}catch(e){tab.title=url}
+  tab.zoomFactor=(data.settings.zoom||100)/100;
+ }else attachTab(tab,url);
+ if(!opts.lazy){activate(id);animateIn(tab)}
+ saveSession();return tab;
 }
 function openSettings(){
  const existing=tabs.find(t=>t.kind==='settings'&&!t.closing);
@@ -685,12 +844,16 @@ function activate(id){
  const prev=cur();if(prev)prev.lastActive=Date.now();
  activeId=id;
  const t=cur();
- if(t){t.lastActive=Date.now();
-  // Scheda scartata dal risparmio memoria: ricreala ora all'url salvato.
+ if(t){t.lastActive=Date.now();t.suspendSent=false;
+  // Scheda scartata/lazy: ricreala ora all'url salvato.
   if(t.kind==='web'&&!t.wv)attachTab(t,t.url||newTabUrl());
   t.discarded=false;
  }
  settingsEl.classList.toggle('open',!!t&&t.kind==='settings');
+ const ntpEl=document.getElementById('newtabPage');
+ const showNtp=!!t&&t.kind==='newtab';
+ if(showNtp&&!ntpEl.classList.contains('open'))ntRender();
+ ntpEl.classList.toggle('open',showNtp);
  renderTabs();syncToolbar();
  post({type:'tab-activate',id:(t&&t.kind==='web')?id:0});
  sendLayout();
@@ -744,7 +907,7 @@ function syncToolbar(){
  document.getElementById('loadbar').classList.toggle('on',!!t.loading);
  if(document.activeElement!==addr)
    addr.value=t.kind==='settings'?'frabrowser://settings':
-     (isNewTabUrl(t.url)?'':(t.url||''));
+     (t.kind==='newtab'||isNewTabUrl(t.url)?'':(t.url||''));
  document.getElementById('lock').style.opacity=
    (t.url&&t.url.startsWith('https:')&&!isNewTabUrl(t.url))?'1':'0';
  const star=document.getElementById('star');
@@ -759,11 +922,16 @@ function navigateActive(raw){
  if(target==='frabrowser://settings'){openSettings();return}
  const t=cur();
  if(!t){createTab(target);return}
- if(t.kind==='settings'){
-   t.kind='web';t.title='Nuova scheda';t.favicon='';t.favSig='';
-   attachTab(t,target);activate(t.id);
- }else if(!t.wv){
-   // Scheda scartata: ricreala direttamente all'indirizzo richiesto.
+ if(isNewTabUrl(target)){
+   // Torna alla Nuova scheda UI e chiudi il controller: RAM liberata.
+   if(t.wv){t.wv.remove();t.wv=null}
+   t.kind='newtab';t.url=newTabUrl();t.title='Nuova scheda';
+   t.favicon='';t.favSig='';t.loading=false;t.blocked=0;
+   t.canBack=false;t.canForward=false;
+   activate(t.id);saveSession();return;
+ }
+ if(t.kind==='settings'||t.kind==='newtab'||!t.wv){
+   t.title='Nuova scheda';t.favicon='';t.favSig='';
    attachTab(t,target);activate(t.id);
  }else{
    t.blocked=0;
@@ -1007,6 +1175,7 @@ function applySettings(){
  document.getElementById('setCookies').checked=!!data.settings.blockThirdPartyCookies;
  document.getElementById('setMemorySaver').checked=data.settings.memorySaver!==false;
  document.getElementById('setHwAccel').checked=data.settings.hardwareAcceleration!==false;
+ document.getElementById('setLightMode').checked=data.settings.lightMode!==false;
  document.getElementById('setAutoUpdate').checked=data.settings.autoUpdateCheck!==false;
  updateListInfoText();
  renderWhitelist();
@@ -1025,6 +1194,9 @@ document.getElementById('setHomepage').addEventListener('change',e=>{
 document.getElementById('setMemorySaver').onchange=e=>{
  setSettings({memorySaver:e.target.checked});
  if(e.target.checked)discardInactiveTabs();};
+document.getElementById('setLightMode').onchange=e=>{
+ setSettings({lightMode:e.target.checked});
+ document.getElementById('restartRow').style.display='';};
 document.getElementById('setHwAccel').onchange=e=>{
  setSettings({hardwareAcceleration:e.target.checked});
  document.getElementById('restartRow').style.display='';};
@@ -1033,7 +1205,7 @@ document.getElementById('restartBtn').onclick=()=>{
 document.getElementById('setAutoUpdate').onchange=e=>{
  setSettings({autoUpdateCheck:e.target.checked})};
 /* --- Aggiornamenti GitHub --- */
-let appVersion='2.1.0',updateAvailable=false;
+let appVersion='2.1.5',updateAvailable=false;
 function renderUpdateStatus(m){
  const st=m.state||'idle',status=document.getElementById('updateStatus'),
   check=document.getElementById('updateCheckBtn'),
@@ -1055,12 +1227,12 @@ function renderUpdateStatus(m){
  if(updateAvailable&&!m.manual){
   document.getElementById('updateToastText').textContent=
    'FraBrowser v'+(m.latest||'')+' è disponibile. Hai v'+appVersion+'.';
-  document.getElementById('updateToast').classList.add('show');
+  document.getElementById('updateToast').classList.add('show');sendLayout();
  }
  if(st==='ready')status.textContent=m.message||'Aggiornamento installato, riavvio…';
 }
 document.getElementById('updateCheckBtn').onclick=()=>{
- document.getElementById('updateToast').classList.remove('show');
+ document.getElementById('updateToast').classList.remove('show');sendLayout();
  post({type:'update-check',manual:true});
 };
 document.getElementById('updateInstallBtn').onclick=()=>{
@@ -1070,9 +1242,9 @@ document.getElementById('updateInstallBtn').onclick=()=>{
  setTimeout(()=>post({type:'update-install'}),350);
 };
 document.getElementById('updateToastLater').onclick=()=>
- document.getElementById('updateToast').classList.remove('show');
+ document.getElementById('updateToast').classList.remove('show');sendLayout();
 document.getElementById('updateToastOpen').onclick=()=>{
- document.getElementById('updateToast').classList.remove('show');
+ document.getElementById('updateToast').classList.remove('show');sendLayout();
  openSettings();
  setTimeout(()=>{settingsEl.scrollTop=settingsEl.scrollHeight},60);
 };
@@ -1130,6 +1302,115 @@ document.getElementById('clearDataBtn').onclick=async()=>{
  }
  msg.classList.add('show');
 };
+/* --- Nuova scheda nella UI: nessun controller nativo finche' non naviga.
+   Scorciatoie/prefs in localStorage stessa origine frabrowser.local:
+   stessi dati della vecchia pagina newtab.html. Niente favicon esterne:
+   solo iniziale, zero richieste di rete sulla Nuova scheda. --- */
+const ntStore={
+ get(k,fb){try{const v=localStorage.getItem(k);return v?JSON.parse(v):fb}catch(e){return fb}},
+ set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+};
+let ntCustom=ntStore.get('fb-shortcuts',[]);
+if(!Array.isArray(ntCustom))ntCustom=[];
+let ntPrefs=Object.assign({greeting:true,shortcuts:true},ntStore.get('fb-newtab-prefs',{}));
+const NT_DEFAULTS=[
+ {name:'YouTube',url:'https://www.youtube.com'},
+ {name:'Google',url:'https://www.google.com'},
+ {name:'GitHub',url:'https://github.com'},
+ {name:'Roblox',url:'https://www.roblox.com'}
+];
+function ntUpdateGreeting(){
+ const now=new Date(),h=now.getHours();
+ const hello=h<6?'Buonanotte':h<13?'Buongiorno':h<18?'Buon pomeriggio':'Buonasera';
+ document.getElementById('ntHello').textContent=hello+', Valerio';
+ document.getElementById('ntDate').textContent=
+  now.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+ document.getElementById('ntClock').textContent=
+  now.toLocaleTimeString('it-IT',{hour:'2-digit',minute:'2-digit'});
+}
+setInterval(()=>{if(document.getElementById('newtabPage').classList.contains('open'))ntUpdateGreeting()},20000);
+function ntTile(item,isCustom){
+ const a=document.createElement('div');a.className='nt-tile';
+ const circle=document.createElement('div');circle.className='nt-circle';
+ const initial=document.createElement('span');
+ initial.textContent=(item.name||'?').trim().charAt(0).toUpperCase()||'?';
+ circle.appendChild(initial);
+ const name=document.createElement('span');name.className='name';name.textContent=item.name;
+ a.append(circle,name);
+ a.onclick=()=>navigateActive(item.url);
+ if(isCustom){
+  const rm=document.createElement('button');rm.className='remove';rm.textContent='\u00d7';
+  rm.title='Rimuovi scorciatoia';
+  rm.onclick=e=>{e.preventDefault();e.stopPropagation();
+   ntCustom=ntCustom.filter(c=>!(c.name===item.name&&c.url===item.url));
+   ntStore.set('fb-shortcuts',ntCustom);ntRenderShortcuts();};
+  a.appendChild(rm);
+ }
+ return a;
+}
+function ntRenderShortcuts(){
+ const wrap=document.getElementById('ntShortcuts');wrap.innerHTML='';
+ NT_DEFAULTS.forEach(d=>wrap.appendChild(ntTile(d,false)));
+ ntCustom.forEach(c=>wrap.appendChild(ntTile(c,true)));
+ const add=document.createElement('div');add.className='nt-tile';
+ add.innerHTML='<div class="nt-circle"><span class="plus">+</span></div><span class="name">Aggiungi</span>';
+ add.onclick=()=>{
+  document.getElementById('ntOverlay').classList.add('open');
+  document.getElementById('ntScName').value='';
+  document.getElementById('ntScUrl').value='';
+  setTimeout(()=>document.getElementById('ntScName').focus(),80);
+ };
+ wrap.appendChild(add);
+}
+function ntApplyPrefs(){
+ document.getElementById('ntGreeting').classList.toggle('nt-hidden',!ntPrefs.greeting);
+ document.getElementById('ntShortcuts').classList.toggle('nt-hidden',!ntPrefs.shortcuts);
+ document.getElementById('ntPrefGreeting').checked=!!ntPrefs.greeting;
+ document.getElementById('ntPrefShortcuts').checked=!!ntPrefs.shortcuts;
+}
+function ntRender(){
+ ntUpdateGreeting();ntRenderShortcuts();ntApplyPrefs();
+ const q=document.getElementById('ntQ');q.value='';
+}
+document.getElementById('ntSearch').addEventListener('submit',e=>{
+ e.preventDefault();
+ const v=document.getElementById('ntQ').value.trim();if(v)navigateActive(v);
+});
+document.getElementById('ntCustomizeBtn').onclick=e=>{
+ e.stopPropagation();
+ document.getElementById('ntCustomizePanel').classList.toggle('open');
+};
+document.addEventListener('click',e=>{
+ const p=document.getElementById('ntCustomizePanel');
+ if(p.classList.contains('open')&&!p.contains(e.target)&&
+    e.target.id!=='ntCustomizeBtn')p.classList.remove('open');
+});
+document.getElementById('ntPrefGreeting').onchange=e=>{
+ ntPrefs.greeting=e.target.checked;ntStore.set('fb-newtab-prefs',ntPrefs);ntApplyPrefs();};
+document.getElementById('ntPrefShortcuts').onchange=e=>{
+ ntPrefs.shortcuts=e.target.checked;ntStore.set('fb-newtab-prefs',ntPrefs);ntApplyPrefs();};
+function ntCloseModal(){document.getElementById('ntOverlay').classList.remove('open')}
+document.getElementById('ntScCancel').onclick=ntCloseModal;
+document.getElementById('ntOverlay').addEventListener('click',e=>{
+ if(e.target.id==='ntOverlay')ntCloseModal()});
+function ntAddShortcut(){
+ let name=document.getElementById('ntScName').value.trim();
+ let url=document.getElementById('ntScUrl').value.trim();
+ if(!url)return;
+ if(!/^https?:\/\//i.test(url))url='https://'+url;
+ if(!name){try{name=new URL(url).hostname.replace(/^www\./,'')}catch(e){name=url}}
+ ntCustom.push({name,url});ntStore.set('fb-shortcuts',ntCustom);
+ ntCloseModal();ntRenderShortcuts();
+}
+document.getElementById('ntScAdd').onclick=ntAddShortcut;
+['ntScName','ntScUrl'].forEach(id=>{
+ document.getElementById(id).addEventListener('keydown',e=>{
+  if(e.key==='Enter')ntAddShortcut()});
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){ntCloseModal();
+  document.getElementById('ntCustomizePanel').classList.remove('open')}
+});
 /* --- Scorciatoie --- */
 function handleShortcut(action){
  if(action==='new-tab')createTab();
@@ -1156,7 +1437,7 @@ function setFullscreen(on){
 function onTabEvent(m){
  if(m.event==='new-window'){createTab(m.url||newTabUrl());return}
  const tab=tabs.find(t=>t.id===m.id);
- if(!tab)return;
+ if(!tab||tab.kind==='newtab')return;
  if(m.event==='fullscreen'){
   if(m.id!==activeId&&m.fullscreen)return;
   setFullscreen(m.fullscreen!==undefined?m.fullscreen:
@@ -1201,7 +1482,7 @@ function onTabEvent(m){
 function startBrowser(){
  const s=data.settings;
  if(s.startup==='session'&&data.session.length){
-  data.session.slice().forEach(u=>createTab(u));
+  data.session.slice().forEach((u,i)=>createTab(u,{lazy:i>0}));
   const first=tabs.find(t=>!t.closing);
   if(first)activate(first.id);
  }else if(s.startup==='homepage'&&(s.homepage||'').trim()){

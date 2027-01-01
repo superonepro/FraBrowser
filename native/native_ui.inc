@@ -1,4 +1,4 @@
-// FraBrowser 4.2.0 - Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.2.1 - Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -11,12 +11,14 @@
 #include <objidl.h>
 #include <shlwapi.h>
 #include <uxtheme.h>
+#include "layout_guard_logic.h"
 
 namespace nativeui {
 
 constexpr UINT WM_APP_FAVICON = WM_APP + 40;
 constexpr UINT WM_APP_COMBO_RESTORE = WM_APP + 41;
 constexpr UINT WM_APP_FOCUS_EDIT = WM_APP + 42;
+constexpr UINT WM_APP_LAYOUT = WM_APP + 43;  // layout differito anti-ricorsione (4.2.1)
 constexpr UINT_PTR TIMER_ANIM = 100;
 constexpr UINT_PTR TIMER_SAVE = 101;
 constexpr UINT_PTR TIMER_DISCARD = 102;
@@ -186,6 +188,25 @@ HWND g_focusIntentEdit = nullptr;
 bool g_focusIntentSelectAll = false;
 int64_t g_focusIntentTick = 0;
 bool g_forceControlLayout = false;
+// 4.2.1 EMERGENZA AVVIO: log reale 4.2.0 = stack overflow
+// (0xC00000FD) dopo "finestra principale creata", indirizzo
+// simbolizzato in LayoutControls (firma HashStr64, native_ui.inc
+// mixStr newTabBg). La signature guard da sola non basta: un
+// rientro sincrono via messaggi Win32 (WM_SIZE/EndDeferWindowPos/
+// ShowWindow/DWM) con firma alternata la aggira e ricorre fino a
+// esaurire lo stack. Guardie di profondita' con layout differito:
+// il rientro non esegue, segna pending e l'esterno ripete al
+// massimo poche volte; oltre, WM_APP_LAYOUT in coda messaggi.
+fblayout::Guard g_layoutControlsGuard;
+fblayout::Guard g_layoutOverlayGuard;
+int g_paintDepth = 0;
+bool g_layoutGuardLogged = false;
+void LogLayoutGuardOnce(const char* where) {
+  if (g_layoutGuardLogged) return;
+  g_layoutGuardLogged = true;
+  LogLine(std::string("Layout: rientro sincrono bloccato in ") + where +
+          " (guardia anti-ricorsione 4.2.1, layout differito)");
+}
 bool IsEditControl(HWND h) {
   for (HWND e : g_editControls) if (e == h) return true;
   return false;
@@ -4856,7 +4877,7 @@ void PositionControl(HWND h, RECT r, bool visible) {
     ShowWindow(h, SW_HIDE);
   }
 }
-void LayoutControls() {
+void LayoutControlsImpl() {
   if (!g_hwnd) return;
   // Signature guard (3.0.3): chiamato da tick/click/layout overlay in
   // cascata; se nulla di rilevante e' cambiato, esci subito.
@@ -5062,6 +5083,21 @@ void LayoutControls() {
   (void)client;
 }
 
+void LayoutControls() {
+  if (!g_hwnd) return;
+  if (!g_layoutControlsGuard.Enter()) {
+    LogLayoutGuardOnce("LayoutControls");
+    return;
+  }
+  for (int iter = 0; iter < fblayout::kMaxLayoutIterations; ++iter) {
+    g_layoutControlsGuard.ConsumePending();
+    LayoutControlsImpl();
+    if (!g_layoutControlsGuard.pending) break;
+    if (iter == fblayout::kMaxLayoutIterations - 1 && g_hwnd)
+      PostMessageW(g_hwnd, WM_APP_LAYOUT, 0, 0);
+  }
+  g_layoutControlsGuard.Exit();
+}
 void HidePanelNativeControls() {
   // Nasconde subito (fuori dal batch DeferWindowPos e dalla cache
   // placement) i controlli nativi che non appartengono al pannello
@@ -8018,7 +8054,7 @@ bool OverlayNeeded() {
 }
 }  // namespace nativeui
 
-void NativeLayoutOverlay() {
+void NativeLayoutOverlayImpl() {
   using namespace nativeui;
   if (!g_overlay || !g_hwnd) return;
   // Signature-cache (3.0.2): SetWindowPos/SetWindowRgn(redraw)/
@@ -8091,13 +8127,21 @@ void NativeLayoutOverlay() {
     for (size_t i = 0; i < rects.size(); ++i)
       if (!EqualRect(&rects[i], &lastRects[i])) sameRects = false;
   bool sizeChanged = !lastSet || lastW != client.right || lastH != client.bottom;
+  // 4.2.1: registra lo stato PRIMA delle chiamate sincrone
+  // (SetWindowPos/ShowWindow/SetWindowRgn possono rientrare via
+  // WM_SIZE/WM_SHOWWINDOW): un rientro vede gia' la geometria nuova
+  // e non ripete la stessa operazione all'infinito.
+  int prevW = lastW, prevH = lastH;
+  bool prevVisible = lastVisible, prevSet = lastSet;
+  lastW = client.right; lastH = client.bottom; lastSet = true;
   if (sizeChanged)
     SetWindowPos(g_overlay, HWND_TOP, 0, 0, client.right, client.bottom,
                  SWP_NOACTIVATE | SWP_NOCOPYBITS);
+  (void)prevW; (void)prevH;
   if (!needed) {
-    if (!lastSet || lastVisible) ShowWindow(g_overlay, SW_HIDE);
-    lastRects.clear(); lastW = client.right; lastH = client.bottom;
-    lastVisible = false; lastSet = true;
+    lastRects.clear();
+    lastVisible = false;
+    if (!prevSet || prevVisible) ShowWindow(g_overlay, SW_HIDE);
     LayoutControls();
     return;
   }
@@ -8120,8 +8164,8 @@ void NativeLayoutOverlay() {
         DeleteObject(part);
       }
     }
-    SetWindowRgn(g_overlay, region, FALSE);
     lastRects = rects;
+    SetWindowRgn(g_overlay, region, FALSE);
     // 3.4.2: invalidare subito le aree appena esposte dalla nuova
     // regione. Un'invalidazione fatta mentre l'area era fuori dalla
     // regione (reveal menu in corso) viene scartata da Windows: senza
@@ -8130,15 +8174,30 @@ void NativeLayoutOverlay() {
     // qualcos'altro non la invalidava per caso.
     for (RECT r : rects) InvalidateOverlayRect(r);
   }
-  if (!lastSet || !lastVisible) ShowWindow(g_overlay, SW_SHOWNOACTIVATE);
-  lastW = client.right; lastH = client.bottom;
-  lastVisible = true; lastSet = true;
+  lastVisible = true;
+  if (!prevSet || !prevVisible) ShowWindow(g_overlay, SW_SHOWNOACTIVATE);
   LayoutControls();
   if (!sameRects || sizeChanged) {
     UiTab* a = ActiveTab();
     if (a && a->kind != TabKind::Web) InvalidateOverlay();
     else InvalidateOverlayAnimAreas();
   }
+}
+void NativeLayoutOverlay() {
+  using namespace nativeui;
+  if (!g_overlay || !g_hwnd) return;
+  if (!g_layoutOverlayGuard.Enter()) {
+    LogLayoutGuardOnce("NativeLayoutOverlay");
+    return;
+  }
+  for (int iter = 0; iter < fblayout::kMaxLayoutIterations; ++iter) {
+    g_layoutOverlayGuard.ConsumePending();
+    NativeLayoutOverlayImpl();
+    if (!g_layoutOverlayGuard.pending) break;
+    if (iter == fblayout::kMaxLayoutIterations - 1 && g_hwnd)
+      PostMessageW(g_hwnd, WM_APP_LAYOUT, 0, 0);
+  }
+  g_layoutOverlayGuard.Exit();
 }
 bool NativeIsFullscreen() { return nativeui::g_fullscreen; }
 void NativeSetFullscreenFlag(bool fs) { nativeui::g_fullscreen = fs; }
@@ -8534,7 +8593,9 @@ void NativeRelaunchOpaque(const char* reason) {
 }
 void NativeCreateControls() {
   using namespace nativeui;
+  LogLine("Fase controlli: inizio NativeCreateControls");
   RefreshPalette();
+  LogLine("Fase controlli: palette Material aggiornata");
   // Finestra overlay nativa (pannelli/settings/newtab sopra la pagina).
   WNDCLASSW oc{};
   oc.lpfnWndProc = OverlayProc;
@@ -8559,6 +8620,9 @@ void NativeCreateControls() {
                                   WS_EX_NOACTIVATE | WS_EX_LAYERED,
                               tc.lpszClassName, nullptr, WS_POPUP, 0, 0, 10,
                               10, g_hwnd, nullptr, g_instance, nullptr);
+  LogLine(std::string("Fase controlli: overlay=") +
+          (g_overlay ? "ok" : "FALLITO") + " tooltip=" +
+          (g_tooltip ? "ok" : "FALLITO"));
   g_addressEdit = MakeEdit(g_hwnd, L"Cerca o scrivi un indirizzo", 1);
   g_ntSearchEdit = MakeEdit(g_overlay, L"Cerca o scrivi un indirizzo", 2);
   g_homepageEdit = MakeEdit(g_overlay, L"https://esempio.it", 3);
@@ -8601,8 +8665,12 @@ void NativeCreateControls() {
       L"Cosa succede? Cosa ti aspettavi? Passaggi per riprodurlo...", 27);
   g_comboReportType = MakeCombo(g_overlay, 28,
                                 {L"Bug", L"Idea / funzione", L"Altro"});
+  LogLine("Fase controlli: EDIT e COMBOBOX creati (" +
+          std::to_string(g_allControls.size()) + " controlli)");
   RefreshComboItems();
+  LogLine("Fase controlli: voci combo aggiornate");
   SyncCombos();
+  LogLine("Fase controlli: combo sincronizzati");
   if (g_tooltip) SetLayeredWindowAttributes(g_tooltip, 0, 242, LWA_ALPHA);
   if (g_trueGlass) {
     bool attached = g_glassPresenter.Attach(g_hwnd, g_overlay);
@@ -8634,8 +8702,13 @@ void NativeCreateControls() {
   int backdrop = 3;  // DWMSBT_TRANSIENTWINDOW (acrylic), Win11 22H2+
   DwmSetWindowAttribute(g_hwnd, 38 /*DWMWA_SYSTEMBACKDROP_TYPE*/,
                         &backdrop, sizeof(backdrop));
+  LogLine("Fase controlli: attributi DWM applicati");
+  LogLine("Fase controlli: prima di LayoutControls");
   LayoutControls();
+  LogLine("Fase controlli: dopo LayoutControls");
+  LogLine("Fase controlli: prima di NativeLayoutOverlay");
   NativeLayoutOverlay();
+  LogLine("Fase controlli: dopo NativeLayoutOverlay, controlli completi");
   if (g_trueGlass) SetTimer(g_hwnd, TIMER_GLASS_WATCHDOG, 1800, nullptr);
 }
 
@@ -11256,6 +11329,9 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
                                   LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
   int id = (int)ref;
   if (msg == WM_PAINT && (id == 1 || id == 2)) {
+    static int editPaintDepth = 0;
+    if (editPaintDepth > 0) { ValidateRect(hwnd, nullptr); return 0; }
+    ++editPaintDepth;
     // 4.1.6 candidata: MAI mutare la selezione dentro WM_PAINT.
     // EM_SETSEL durante il paint puo' invalidare/redraware il
     // controllo in modo sincrono e innescare un ciclo paint ->
@@ -11273,6 +11349,7 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
             FW_NORMAL, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
       ReleaseDC(hwnd, dc);
     }
+    --editPaintDepth;
     return r;
   }
   if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
@@ -11532,9 +11609,12 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
   switch (msg) {
     case WM_PAINT: {
       static bool firstOverlayPaint = true;
+      if (g_paintDepth > 0) { ValidateRect(hwnd, nullptr); return 0; }
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
+      ++g_paintDepth;
       PaintOverlay(dc, ps.rcPaint);
+      --g_paintDepth;
       EndPaint(hwnd, &ps);
       if (firstOverlayPaint) {
         firstOverlayPaint = false;
@@ -12456,9 +12536,12 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       return 0;
     case WM_PAINT: {
       static bool firstMainPaint = true;
+      if (g_paintDepth > 0) { ValidateRect(hwnd, nullptr); return 0; }
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
+      ++g_paintDepth;
       PaintMain(dc, ps.rcPaint);
+      --g_paintDepth;
       EndPaint(hwnd, &ps);
       if (firstMainPaint) {
         firstMainPaint = false;
@@ -12614,7 +12697,25 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       SetBkColor(dc, bg);
       return (LRESULT)BrushC(bg);
     }
+    case WM_APP_LAYOUT:
+      // Layout differito dalla guardia anti-ricorsione: eseguito
+      // fuori dal rientro sincrono, una sola volta in coda.
+      LayoutControls();
+      NativeLayoutOverlay();
+      LayoutTabs();
+      InvalidateMain();
+      return 0;
     case WM_SIZE:
+      if (g_layoutControlsGuard.depth > 0 ||
+          g_layoutOverlayGuard.depth > 0) {
+        // WM_SIZE rientrato durante un layout: mai layout sincrono
+        // ricorsivo, differisci in coda messaggi (4.2.1).
+        g_layoutControlsGuard.pending = true;
+        g_layoutOverlayGuard.pending = true;
+        LogLayoutGuardOnce("WM_SIZE");
+        PostMessageW(hwnd, WM_APP_LAYOUT, 0, 0);
+        return 0;
+      }
       EnsureMainHits();
       LayoutControls();
       NativeLayoutOverlay();

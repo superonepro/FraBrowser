@@ -106,6 +106,8 @@ int main() {
   assert(AnimStep(0.99, 1, kAnimSeconds, 0.05) == 1);
   assert(SlideOffset(0, 34) == 34 && SlideOffset(1, 34) == 0);
   assert(SlideOffset(0.5, 34) < 6);
+  assert(EaseOutSpring(0) == 0 && EaseOutSpring(1) == 1);
+  assert(EaseOutSpring(0.8) > 1.0 && EaseOutSpring(0.8) < 1.08);
   assert(FadeVeilAlpha(0) == 150 && FadeVeilAlpha(1) == 0);
   std::printf("perf_logic_test OK (sink=%d)\n", (int)sink);
   return 0;

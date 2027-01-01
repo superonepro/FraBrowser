@@ -78,7 +78,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.2.0 Material 3 Expressive (candidata: avvio da verificare sul Windows vero)
+    leggimi = r"""FraBrowser 4.2.1 emergenza avvio + Material 3 Expressive (candidata: avvio da verificare sul Windows vero)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -87,6 +87,7 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.2.1: EMERGENZA AVVIO. Log reale 4.2.0: stack overflow 0xC00000FD dopo finestra principale creata, prima dei controlli creati; indirizzo simbolizzato in LayoutControls. Guardie anti-ricorsione con profondita e layout differito su LayoutControls/NativeLayoutOverlay/WM_SIZE/paint, stato overlay registrato prima delle chiamate sincrone Win32, niente mutazioni/repaint ricorsivi in WM_PAINT, log fase controlli dettagliato e stack trace RVA nel crash filter, processo residuo con finestra mai visibile segnalato invece di ripristinato alla cieca, mutex abbandonato dopo crash loggato. Material Expressive/X/placeholder/funzioni/dati/cookie/login/profili/estensioni/Shields/updater/Setup/icona/default opaco/vero glass opt-in invariati. Candidata finche Valerio la apre sul Windows vero: se non parte, mandare tutto il log.
 Novita 4.2.0: Material 3 Expressive UI su tutta l'interfaccia: superfici tonali chiare azzurro/bianco derivate dall'accento, sidebar Zen/navigation rail Material, schede pill con primary container evidente, barra indirizzi e ricerca pill, Nuova scheda espressiva (ora, ricerca, scorciatoie tonali, widget), menu/pannelli/modali/find/toast/menu scheda/Personalizza/Impostazioni con forme squircle/pill e X ovunque, icone vettoriali, animazioni spring visibili e fluide, hover/press, reduced motion rispettato. Include le difese avvio della candidata 4.1.6 (niente EM_SETSEL in WM_PAINT, niente repaint a ogni mouse sul campo vuoto, istanza singola senza finestra non esce in silenzio, log avvio per fasi): avvio NON ancora confermato sul Windows vero, log decisivo se non si apre. Default opaco, vero glass solo opt-in watchdog, funzioni/dati/cookie/login/profili/estensioni/Shields/updater/Setup/icona invariati.
 Novita 4.1.6 candidata (integrata): fix difensivo avvio (niente EM_SETSEL dentro WM_PAINT, niente repaint a ogni movimento mouse sul campo vuoto, istanza singola senza finestra non esce piu in silenzio) + log di avvio per fasi in %LOCALAPPDATA%\FraBrowser\log.txt. X, animazioni, profili/cookie/login/estensioni/Shields invariati. NON ancora provata sul Windows vero.
 Novita 4.1.5: barra indirizzi senza grande rettangolo azzurro sul placeholder: selezione residua dopo Ctrl+L/Nuova scheda collassata quando il campo e vuoto, placeholder intero leggibile, testo digitato visibile, selezione intenzionale URL normale. X di chiusura Liquid Glass visibile e funzionante (hit 36px) su menu, pannelli (Shields/sito/cronologia/preferiti/download/estensioni/profili), modali, find, toast, menu scheda e Personalizza, con animazione chiusura; Esc e click fuori restano. Animazioni/perf/icona/default opaco/vero glass opt-in watchdog/funzioni/dati/cookie/estensioni invariati.
