@@ -1,4 +1,4 @@
-// FraBrowser 4.3.1 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 4.3.2 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -56,7 +56,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "zen_layout_logic.h"
 #include "liquid_glass_presenter.h"
 
-const char* const kAppVersion = "4.3.1";
+const char* const kAppVersion = "4.3.2";
 
 namespace {
 
@@ -1752,6 +1752,8 @@ struct Tab {
   bool controllerRequested = false;
   RECT lastContainerRect{0, 0, -1, -1};
   bool lastContainerVisible = false;
+  int lastContainerRadius = -1;
+  bool lastContainerFullscreen = false;
   RECT lastBounds{0, 0, -1, -1};
   bool lastCtrlVisible = false;
   bool ctrlVisibleSet = false;
@@ -2246,24 +2248,35 @@ void LayoutTabs() {
                            : RECT{mid + 6, full.top, full.right, full.bottom};
       const int w = std::max(0L, rect.right - rect.left);
       const int h = std::max(0L, rect.bottom - rect.top);
-      if (t.container &&
-          (!EqualRect(&t.lastContainerRect, &rect) ||
-           !t.lastContainerVisible)) {
-        SetWindowPos(t.container, HWND_BOTTOM, rect.left, rect.top, w, h,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
-        // Card flottante: regione arrotondata sul container clippa
-        // anche il figlio WebView2 (angoli veri, non solo bordo).
-        // Fullscreen: nessuna regione. Solo al cambio bounds.
-        if (t.fullscreen && active) {
-          SetWindowRgn(t.container, nullptr, FALSE);
-        } else {
-          int radius = NativeContentRadiusPx();
-          HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1,
-                                        radius * 2, radius * 2);
-          if (rgn) SetWindowRgn(t.container, rgn, FALSE);
+      {
+        // 4.3.2: regione aggiornata anche a bounds invariati se
+        // raggio/fullscreen cambiano; maschere overlay coprono il
+        // visual WebView2 se resta squadrato sopra la shell.
+        int radius = (t.fullscreen && active) ? 0 : NativeContentRadiusPx();
+        bool boundsChanged = !EqualRect(&t.lastContainerRect, &rect) ||
+                             !t.lastContainerVisible;
+        bool regionChanged = boundsChanged ||
+                             t.lastContainerRadius != radius ||
+                             t.lastContainerFullscreen != (t.fullscreen && active);
+        if (t.container && boundsChanged) {
+          SetWindowPos(t.container, HWND_BOTTOM, rect.left, rect.top, w, h,
+                       SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS);
         }
-        t.lastContainerRect = rect;
-        t.lastContainerVisible = true;
+        if (t.container && regionChanged) {
+          if (radius <= 0) {
+            SetWindowRgn(t.container, nullptr, FALSE);
+          } else {
+            HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1,
+                                          radius * 2, radius * 2);
+            if (rgn) SetWindowRgn(t.container, rgn, FALSE);
+          }
+          t.lastContainerRadius = radius;
+          t.lastContainerFullscreen = (t.fullscreen && active);
+        }
+        if (t.container && boundsChanged) {
+          t.lastContainerRect = rect;
+          t.lastContainerVisible = true;
+        }
       }
       SetMemoryLevel(kv.second, g_settings.memorySaver || g_settings.lightMode);
       if (t.ctrl) {
@@ -3101,7 +3114,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.3.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.3.2", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3549,7 +3562,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/4.3.1 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/4.3.2 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -5414,7 +5427,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.3.1 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.3.2 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6680,7 +6693,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.3.1 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.3.2 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -7110,7 +7123,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.3.1",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.3.2",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7683,8 +7696,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-4.3.1.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.3.1.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-4.3.2.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.3.2.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);

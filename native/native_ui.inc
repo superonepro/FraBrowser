@@ -1,4 +1,4 @@
-// FraBrowser 4.3.1 - VERA Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.3.2 - VERA Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -473,7 +473,7 @@ int UiRadius(int base) {
 double DensityScale() {
   if (g_settings.density == "compact") return 0.94;
   if (g_settings.density == "spacious") return 1.20;
-  return 1.08; // 4.3.1: comfortable con respiro reale
+  return 1.08; // 4.3.2: comfortable con respiro reale
 }
 int DensityPx(int base) { return S(base * DensityScale()); }
 bool EffectiveLight();
@@ -514,7 +514,7 @@ bool EffectiveLight() {
 void DeriveMaterialRoles() {
   COLORREF a = AccentColor();
   COLORREF base = g_pal.light ? RGB(255,255,255) : RGB(0x18,0x1a,0x20);
-  // 4.3.1: container davvero tonali/saturi, non tinte quasi bianche.
+  // 4.3.2: container davvero tonali/saturi, non tinte quasi bianche.
   g_pal.primaryContainer = MixColor(base, a, g_pal.light ? 0.34 : 0.46);
   g_pal.onPrimaryContainer = g_pal.light ? MixColor(g_pal.text, a, 0.48)
                                           : MixColor(RGB(255,255,255), a, 0.18);
@@ -731,6 +731,43 @@ UiTab* FindUiTab(int64_t id) {
   for (auto& t : g_uiTabs)
     if (t.id == id) return &t;
   return nullptr;
+}
+// 4.3.2: card WebView con tutti e 4 gli angoli curvi. La regione
+// HWND del container non basta su Windows reale: il visual
+// WebView2 puo' restare squadrato sopra la shell. L'overlay,
+// sempre sopra la pagina, copre quindi solo i ritagli fuori dal
+// rounded-rect di ogni card (singola o split) con lo sfondo shell:
+// clipping visivo affidabile su tutti gli angoli, niente bordi
+// squadrati e niente strisce sopra la card.
+std::vector<RECT> WebCardRects() {
+  std::vector<RECT> cards;
+  UiTab* active = ActiveTab();
+  if (!active || active->kind != TabKind::Web || g_fullscreen)
+    return cards;
+  RECT full = ContentRectClient();
+  UiTab* split = g_splitTabId ? FindUiTab(g_splitTabId) : nullptr;
+  if (split && split->id != active->id && split->kind == TabKind::Web) {
+    long mid = (full.left + full.right) / 2;
+    cards.push_back(RECT{full.left, full.top, mid - 6, full.bottom});
+    cards.push_back(RECT{mid + 6, full.top, full.right, full.bottom});
+  } else {
+    cards.push_back(full);
+  }
+  return cards;
+}
+bool PointInWebCardCorner(POINT p) {
+  int radius = ZenLayout().radius;
+  if (radius <= 0) return false;
+  for (RECT card : WebCardRects()) {
+    if (!RectContains(card, p)) continue;
+    long cx = p.x < card.left + radius ? card.left + radius
+              : p.x >= card.right - radius ? card.right - radius : p.x;
+    long cy = p.y < card.top + radius ? card.top + radius
+              : p.y >= card.bottom - radius ? card.bottom - radius : p.y;
+    long dx = p.x - cx, dy = p.y - cy;
+    return dx * dx + dy * dy > (long)radius * radius;
+  }
+  return false;
 }
 // Focus tastiera: la pagina/player deve ricevere frecce, spazio e
 // shortcut del sito. La UI nativa tiene il focus solo mentre l'utente
@@ -2865,7 +2902,7 @@ void RoundRectC(HDC dc, RECT r, int radius, COLORREF fill,
                   borderW);
 }
 
-// --- Forme Material 3 Expressive 4.3.1 ---
+// --- Forme Material 3 Expressive 4.3.2 ---
 // Squircle/superellisse, archi, scallop e wavy discreti. Sono
 // primitive paint-only: hit/geometria/controlli restano rettangoli
 // deterministici, nessuna nuova finestra e nessuna ricorsione.
@@ -3339,7 +3376,7 @@ void IconSearch(HDC dc, RECT r, COLORREF c) {
   // Proporzionata al rettangolo (3.3.0: raggio fisso 6px = minuscola
   // nella barra Nuova scheda). Cerchio ~2/3 del box + manico.
   int box = std::min(r.right - r.left, r.bottom - r.top);
-  int rad = std::max(S(5), box * 34 / 100);
+  int rad = std::min(S(10), std::max(S(5), box * 34 / 100));
   int cx = (r.left + r.right) / 2 - rad / 4;
   int cy = (r.top + r.bottom) / 2 - rad / 4;
   EllipseOutlineC(dc, RECT{cx - rad, cy - rad, cx + rad, cy + rad}, c, 2);
@@ -3349,7 +3386,7 @@ void IconSearch(HDC dc, RECT r, COLORREF c) {
 void IconGlobe(HDC dc, RECT r, COLORREF c) {
   int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
   int box = std::min(r.right - r.left, r.bottom - r.top);
-  int rad = std::max(S(6), box / 2 - S(2));
+  int rad = std::min(S(11), std::max(S(6), box / 2 - S(2)));
   int w = rad >= S(14) ? 2 : 1;
   EllipseOutlineC(dc, RECT{cx - rad, cy - rad, cx + rad, cy + rad}, c, w + 1);
   EllipseOutlineC(dc, RECT{cx - rad / 2, cy - rad, cx + rad / 2, cy + rad}, c, w);
@@ -3601,6 +3638,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
   // solo negli hit da paint completo, su pagina web/Nuova scheda il
   // click cadeva su Personalizza sotto e lo apriva/chiudeva.
   if (g_toastAnim > 0.001) {
+    p.x -= (int)std::lround((1 - EaseSpring(g_toastAnim)) * S(42));
     RECT tr = ToastRect();
     if (RectContains(tr, p)) {
       if (RectContains(CloseButtonRect(tr), p)) {
@@ -3624,6 +3662,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
     }
   }
   if (g_customizeAnim > 0.001) {
+    p.y -= (int)std::lround((1 - EaseSpring(g_customizeAnim)) * S(28));
     RECT cr = CustomizeRect();
     if (RectContains(cr, p)) {
       if (RectContains(CloseButtonRect(cr), p)) {
@@ -3645,6 +3684,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
     }
   }
   if (g_tabMenuOpen) {
+    p.y += fbperf::SlideOffset(g_tabMenuAnim, S(16));
     RECT mr = TabMenuRect();
     if (RectContains(mr, p)) {
       if (RectContains(CloseButtonRect(mr), p)) {
@@ -3665,6 +3705,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
     }
   }
   if (g_findOpen) {
+    p.y += fbperf::SlideOffset(g_findAnim, S(18));
     RECT fr = FindRect();
     if (RectContains(fr, p)) {
       RECT prev{fr.right - S(132), fr.top + S(6), fr.right - S(100), fr.bottom - S(6)};
@@ -3678,6 +3719,9 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
     }
   }
   if (g_menuOpen) {
+    // Paint menu spostato in alto durante slide: hit sulla voce
+    // VISIBILE, non sul rect a riposo (voci morte a inizio anim).
+    p.y += fbperf::SlideOffset(g_menuAnim, S(22));
     RECT mr = MenuRect();
     if (RectContains(mr, p)) {
       if (RectContains(CloseButtonRect(mr), p)) {
@@ -3702,6 +3746,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
     }
   }
   if (g_panel != PanelKind::None) {
+    p.x -= fbperf::SlideOffset(g_panelAnim, S(34));
     RECT pr = PanelRect();
     if (RectContains(pr, p)) {
       if (RectContains(CloseButtonRect(pr), p)) {
@@ -4234,12 +4279,16 @@ ToolbarGeom GetToolbarGeom() {
   g.extIndices = ToolbarExtIndices();
   if (z.compact) {
     int cx = (header.left + header.right) / 2;
-    g.sidebarToggle = RECT{cx - S(24), header.top, cx + S(24),
-                           header.top + S(48)};
+    auto centered = [&](RECT area, int top, int w, int h) {
+      int c = (area.left + area.right) / 2;
+      return RECT{c - S(w) / 2, top, c + S(w) / 2, top + S(h)};
+    };
+    g.sidebarToggle = centered(header, header.top, 48, 48);
+    g.omni = centered(g.omni, g.omni.top, 48, 52);
     RECT* navBtns[] = {&g.back, &g.fwd, &g.reload, &g.home};
     for (int i = 0; i < 4; ++i) {
-      int top = nav.top + i * S(56);
-      *navBtns[i] = RECT{nav.left, top, nav.right, top + S(48)};
+      int top = nav.top + i * S(52);
+      *navBtns[i] = centered(nav, top, 48, 48);
     }
     g.lock = g.star = RECT{};
     // Fondo compatto: Shields, puzzle estensioni, download, menu.
@@ -4247,8 +4296,8 @@ ToolbarGeom GetToolbarGeom() {
     RECT* util[] = {&g.shield, &g.extPuzzle, &g.downloads, &g.menu};
     for (int i = 0; i < 4; ++i) {
       int top = bottom.top + i * S(56);
-      *util[i] = RECT{bottom.left, top, bottom.right,
-                      std::min((long)bottom.bottom, (long)(top + S(48)))};
+      *util[i] = centered(bottom, top, 48, 48);
+      util[i]->bottom = std::min((long)bottom.bottom, (long)util[i]->bottom);
     }
     g.history = g.bookmarks = g.profile = RECT{};
     return g;
@@ -4680,7 +4729,7 @@ std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   auto add = [&](const char* id, int h, bool cs = false, bool ce = false) {
     int scaled = std::string(id) == "title" || cs ? S(h) : DensityPx(h);
     items.push_back({id, y, scaled, cs, ce});
-    y += scaled + (cs ? S(4) : S(6)); // 4.3.1 respiro tra righe
+    y += scaled + (cs ? S(4) : S(6)); // 4.3.2 respiro tra righe
   };
   add("title", 52);
   add("card-profiles", 44, true);
@@ -4707,7 +4756,7 @@ std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   add("newtabbg", 64);
   add("themeradius", 64);
   add("themedensity", 64);
-  add("theme-preview", 168);
+  add("theme-preview", 196);
   add("theme-reset", 64, false, true);
   y += S(16);
   add("card-search", 44, true);
@@ -5045,6 +5094,23 @@ void LayoutControlsImpl() {
     mix((uint64_t)(int)(g_panelAnim * 20));
     mix(g_modalOpen ? 1 : 0); mix((uint64_t)(int)(g_modalAnim * 20));
     mix(g_menuOpen ? 1 : 0); mix(g_tabMenuOpen ? 1 : 0);
+    // 4.3.2: geometria sidebar/content e superfici overlay nella
+    // signature. Senza, durante slide compatta l'EDIT indirizzo
+    // restava visibile alla vecchia posizione ("Sear" tagliato) e
+    // sotto menu copriva voci/intercettava click.
+    {
+      fbzen::Layout zsig = ZenLayout();
+      mix((uint64_t)zsig.sidebar.right); mix(zsig.compact ? 1 : 0);
+      mix((uint64_t)zsig.content.left); mix((uint64_t)zsig.content.top);
+      mix((uint64_t)zsig.content.right); mix((uint64_t)zsig.content.bottom);
+      mix((uint64_t)(int)(g_menuAnim * 20));
+      mix((uint64_t)(int)(g_customizeAnim * 20));
+      mix((uint64_t)(int)(g_toastAnim * 20));
+      mix((uint64_t)(int)(g_tabMenuAnim * 20));
+      mix((uint64_t)(int)(g_findAnim * 20));
+      mix(g_customizeOpen ? 1 : 0); mix(g_toastOpen ? 1 : 0);
+      mix(g_findOpen ? 1 : 0);
+    }
     mix(g_fullscreen ? 1 : 0); mix((uint64_t)S(100));
     mix(g_findOpen ? 1 : 0); mix(g_extShowResults ? 1 : 0);
     mix(g_extSearchFailed ? 1 : 0); mix(g_settings.bookmarksBar ? 1 : 0);
@@ -5072,13 +5138,22 @@ void LayoutControlsImpl() {
   g_deferPos = BeginDeferWindowPos(40);
   RECT client = ClientRect(g_hwnd);
   ToolbarGeom tg = GetToolbarGeom();
+  // Qualunque superficie overlay aperta/in animazione sta sopra i
+  // controlli nativi di sfondo: nascondili, altrimenti EDIT ricerca
+  // Nuova scheda copre menu (Save page) e ruba i click alle voci.
+  bool overlaySurface = g_menuOpen || g_menuAnim > 0.001 ||
+      g_panel != PanelKind::None || g_panelAnim > 0.001 ||
+      g_customizeOpen || g_customizeAnim > 0.001 ||
+      g_tabMenuOpen || g_tabMenuAnim > 0.001 ||
+      g_toastOpen || g_toastAnim > 0.001 || g_modalOpen;
   RECT addrRect{tg.lock.right + S(4), tg.omni.top + S(1),
                  tg.star.left - S(4), tg.omni.bottom - S(1)};
   PositionControl(g_addressEdit, addrRect,
-                  !g_fullscreen && !g_profileLocked && !tg.compact);
+                  !g_fullscreen && !g_profileLocked && !tg.compact &&
+                      !overlaySurface);
   UiTab* active = ActiveTab();
   bool settings = active && active->kind == TabKind::Settings &&
-                  !g_fullscreen && !g_profileLocked;
+                  !g_fullscreen && !g_profileLocked && !overlaySurface;
   bool newtab = active && active->kind == TabKind::NewTab && !g_fullscreen;
   // Controlli overlay: coordinate relative alla finestra principale,
   // l'overlay copre tutta la client area (con regione).
@@ -5086,7 +5161,8 @@ void LayoutControlsImpl() {
   PositionControl(g_ntSearchEdit,
                   RECT{search.left + S(60), search.top + S(1),
                        search.right - S(112), search.bottom - S(1)},
-                  newtab && !g_modalOpen && !g_profileLocked);
+                  newtab && !g_modalOpen && !g_profileLocked &&
+                      !overlaySurface);
   int totalH = 0;
   // Layout Impostazioni solo se serve davvero (scheda Impostazioni).
   static const std::vector<SetItem> kNoItems;
@@ -5437,7 +5513,7 @@ void PaintAuroraBackdropRaw(HDC dc, RECT r, const RECT& dirty) {
 }
 void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
                       int alpha, bool strong) {
-  // 4.3.1 VERA Material 3 Expressive: squircle/pill tonali, arco
+  // 4.3.2 VERA Material 3 Expressive: squircle/pill tonali, arco
   // interno secondary/tertiary, state layer evidente. Nome storico
   // mantenuto per hit/animazioni; niente speculare/striscia bianca.
   if (r.right <= r.left || r.bottom <= r.top) return;
@@ -5575,6 +5651,26 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   if (RectsIntersect(dirty, RECT{client.right - CaptionWidth(), 0,
                                    client.right, TabStripH()}))
     PaintCaptionButtons(dc);
+  // Barra caricamento Material: interamente sopra la card, nella
+  // fascia caption, con track tonale. Mai sul bordo/angolo della
+  // pagina (4.3.2: niente strisciolina blu sporgente) e dipinta
+  // anche quando il dirty non tocca la sidebar.
+  {
+    RECT track{content.left + S(24), content.top - S(10),
+               content.right - S(24), content.top - S(6)};
+    if (track.right > track.left && RectsIntersect(dirty, track)) {
+      RoundRectAlphaC(dc, track, S(2), g_pal.surfaceContainerHighest, 170);
+      if (active && active->loading) {
+        double phase = (now % 1150) / 1150.0;
+        int tw = (int)(track.right - track.left);
+        int w = tw * 2 / 5;
+        int x = track.left - w + (int)((tw + w) * phase);
+        RECT bar{std::max((long)track.left, (long)x), track.top,
+                 std::min((long)track.right, (long)(x + w)), track.bottom};
+        if (bar.right > bar.left) RoundRectC(dc, bar, S(2), AccentColor());
+      }
+    }
+  }
   if (!RectsIntersect(dirty, sidebar)) { g_buildHits = true; return; }
 
   auto glassButton = [&](RECT r, const char* id, bool enabled = true) {
@@ -5966,21 +6062,6 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
     CircleC(dc, RECT{tg.menu.right - S(11), tg.menu.top + S(1),
                      tg.menu.right - S(2), tg.menu.top + S(10)},
             AccentColor());
-  // Barra caricamento sul bordo superiore della card.
-  if (active && active->loading) {
-    double phase = (now % 1150) / 1150.0;
-    int w = (content.right - content.left) * 2 / 5;
-    int x = content.left - w +
-            (int)((content.right - content.left + w) * phase);
-    RECT bar{std::max((long)content.left + S(8), (long)x), content.top,
-             std::min((long)content.right - S(8), (long)(x + w)),
-             content.top + S(4)};
-    if (bar.right > bar.left) {
-      RoundRectC(dc, bar, S(3), AccentColor());
-      PaintWavyLine(dc, RECT{bar.left, bar.top - S(1), bar.right, bar.bottom + S(3)},
-                    g_pal.tertiaryContainer, 210);
-    }
-  }
   g_buildHits = true;
 }
 
@@ -6787,7 +6868,7 @@ void PaintSettings(HDC dc, RECT content) {
     } else if (id == "theme-preview") {
       sep(r);
       rowText(r, L"Anteprima", L"Si aggiorna subito mentre cambi tema", 20);
-      RECT preview{r.left + S(20), r.top + S(42), r.right - S(20),
+      RECT preview{r.left + S(20), r.top + S(64), r.right - S(20),
                    r.bottom - S(14)};
       SoftShadow(dc, preview, UiRadius(18), S(8), S(2),
                  g_pal.light ? 24 : 38);
@@ -6808,8 +6889,8 @@ void PaintSettings(HDC dc, RECT content) {
           sg.g->FillPath(&grad, &path);
         }
       }
-      RECT bar{preview.left + S(12), preview.top + S(12),
-               preview.right - S(12), preview.top + S(48)};
+      RECT bar{preview.left + S(12), preview.top + S(10),
+               preview.right - S(12), preview.top + S(42)};
       RoundRectC(dc, bar, UiRadius(14), g_pal.toolbar, g_pal.border, 1);
       RECT tab{bar.left + S(8), bar.top + S(7), bar.left + S(132),
                bar.bottom - S(7)};
@@ -6833,12 +6914,12 @@ void PaintSettings(HDC dc, RECT content) {
                      bar.bottom - S(7)};
       RoundRectC(dc, accentBtn, UiRadius(10), AccentColor());
       TextC(dc, L"FraBrowser",
-            RECT{preview.left + S(24), preview.top + S(62),
-                 preview.right - S(24), preview.top + S(94)},
+            RECT{preview.left + S(24), preview.top + S(48),
+                 preview.right - S(24), preview.top + S(76)},
             g_pal.text, 24, FW_MEDIUM,
             DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-      RECT search{preview.left + S(120), preview.top + S(98),
-                  preview.right - S(120), preview.top + S(132)};
+      RECT search{preview.left + S(120), preview.top + S(80),
+                  preview.right - S(120), preview.top + S(108)};
       if (search.right > search.left + S(80)) {
         RoundRectC(dc, search, UiRadius(17), g_pal.pill, g_pal.border, 1);
         TextC(dc, L"Cerca",
@@ -8319,6 +8400,7 @@ void PaintLockScreen(HDC dc, RECT content) {
                        card.right - S(34), card.bottom - S(26)},
               L"Cambia profilo", "profile-panel");
 }
+void PaintAuroraBackdrop(HDC dc, RECT r, const RECT& dirty);
 void PaintOverlay(HDC paintDc, const RECT& dirty) {
   PerfScope perf("paint overlay");
   RECT client = ClientRect(g_overlay);
@@ -8358,8 +8440,32 @@ void PaintOverlay(HDC paintDc, const RECT& dirty) {
   // per ombre/angoli dei pannelli flottanti.
   bool underlyingPaints = active && active->kind != TabKind::Web &&
                           !g_fullscreen;
-  // Vero glass: fuori pannelli alpha 0, pagina sotto visibile.
-  if (!underlyingPaints && !g_trueGlass) FillRectC(dc, dirty, g_pal.strip);
+  // 4.3.2 ghost: il backbuffer conserva pixel menu fuori dal nuovo
+  // content (slide sidebar/chiusura). Pulisci sempre il dirty con
+  // aurora shell prima del contenuto nativo, che ridipinge sopra.
+  if (!g_trueGlass) PaintAuroraBackdrop(dc, ClientRect(g_hwnd), dirty);
+  if (!underlyingPaints && !g_trueGlass) {
+    // 4.3.2: sopra pagina web l'overlay esiste anche solo per i
+    // ritagli angolari: sfondo shell aurora (come PaintMain), mai
+    // tinta piatta/strip che tradirebbe la maschera.
+    if (active && active->kind == TabKind::Web && !g_fullscreen)
+      PaintAuroraBackdrop(dc, ClientRect(g_hwnd), dirty);
+    else
+      FillRectC(dc, dirty, g_pal.strip);
+  }
+  // Bordo curvo completo di ogni card web (4 angoli, anche split):
+  // la regione overlay lascia passare solo i ritagli fuori dal
+  // rounded-rect piu' le aree pannelli/menu, quindi qui si vede
+  // solo l'arco d'angolo sopra la pagina squadrata.
+  if (active && active->kind == TabKind::Web && !g_fullscreen) {
+    for (RECT card : WebCardRects()) {
+      if (!RectsIntersect(dirty, card)) continue;
+      RECT border = card;
+      InflateRect(&border, 1, 1);
+      RoundRectAlphaC(dc, border, ZenLayout().radius + 1, g_pal.panel, 0,
+                      g_pal.border, 1);
+    }
+  }
   g_paintDirty = dirty;
   bool underlying = active && active->kind != TabKind::Web &&
                     RectsIntersect(dirty, content);
@@ -8396,6 +8502,7 @@ bool OverlayNeeded() {
   if (g_fullscreen) return false;
   if (g_profileLocked) return true;
   if (active && active->kind != TabKind::Web) return true;
+  if (active && active->kind == TabKind::Web) return true;  // maschere angoli 4.3.2
   return g_panelAnim > 0.001 || g_menuAnim > 0.001 || g_tabMenuOpen ||
          g_tabMenuAnim > 0.001 || g_findOpen || g_findAnim > 0.001 ||
          g_customizeAnim > 0.001 || g_modalAnim > 0.001 ||
@@ -8422,6 +8529,10 @@ void NativeLayoutOverlayImpl() {
     if (active && active->kind != TabKind::Web) {
       rects.push_back(ContentRectClient());
     } else {
+      // 4.3.2: ritagli angolari card web (regione = card meno
+      // rounded-rect, costruita sotto): overlay sempre presente
+      // sopra pagina, ma solo ai 4 angoli di ogni card.
+      for (RECT card : WebCardRects()) rects.push_back(card);
       if (g_panelAnim > 0.001) {
         RECT pr = PanelRect();
         if (g_panelShown == PanelKind::Site) {
@@ -8499,9 +8610,21 @@ void NativeLayoutOverlayImpl() {
     UiTab* act = ActiveTab();
     bool nativeCard = act && act->kind != TabKind::Web;
     RECT nativeContent = ContentRectClient();
+    std::vector<RECT> webCards = WebCardRects();
     for (RECT r : rects) {
       HRGN part;
-      if (nativeCard && EqualRect(&r, &nativeContent)) {
+      bool webCard = false;
+      for (RECT card : webCards) if (EqualRect(&r, &card)) webCard = true;
+      if (webCard) {
+        // Solo fuori dal rounded-rect: i 4 ritagli d'angolo.
+        int radius = ZenLayout().radius;
+        part = CreateRectRgn(r.left, r.top, r.right, r.bottom);
+        HRGN rounded = CreateRoundRectRgn(r.left, r.top, r.right + 1,
+                                          r.bottom + 1, radius * 2,
+                                          radius * 2);
+        if (part && rounded) CombineRgn(part, part, rounded, RGN_DIFF);
+        if (rounded) DeleteObject(rounded);
+      } else if (nativeCard && EqualRect(&r, &nativeContent)) {
         int radius = ZenLayout().radius;
         part = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1,
                                   radius * 2, radius * 2);
@@ -8790,6 +8913,44 @@ LRESULT CALLBACK ComboSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
     InvalidateRect(hwnd, nullptr, TRUE);
   }
   LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+  if (msg == WM_PAINT) {
+    // Combo Material tonale: niente box bianco nativo. Il controllo
+    // resta COMBOBOX vero (lista/tastiera/accessibilita'), ridipinto
+    // sopra: squircle tonale, testo, chevron. A lista aperta solo
+    // il campo in alto, mai sopra le voci.
+    HDC dc = GetDC(hwnd);
+    if (dc) {
+      RECT client{}; GetClientRect(hwnd, &client);
+      int fieldH = (int)(client.bottom - client.top);
+      auto it = g_controlPlacements.find(hwnd);
+      if (it != g_controlPlacements.end() && it->second.set)
+        fieldH = std::min(fieldH,
+                          (int)(it->second.r.bottom - it->second.r.top));
+      RECT field{0, 0, client.right, std::max(1, fieldH)};
+      bool focused = GetFocus() == hwnd;
+      SquircleAlphaC(dc, field, S(16),
+                     focused ? g_pal.secondaryContainer
+                             : g_pal.surfaceContainerHigh,
+                     255, focused ? AccentColor() : g_pal.outlineVariant,
+                     focused ? 2 : 1);
+      int sel = (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+      std::wstring text;
+      if (sel >= 0) {
+        int len = (int)SendMessageW(hwnd, CB_GETLBTEXTLEN, sel, 0);
+        if (len > 0 && len < 512) {
+          text.assign((size_t)len + 1, L'\0');
+          SendMessageW(hwnd, CB_GETLBTEXT, sel, (LPARAM)text.data());
+          text.resize((size_t)len);
+        }
+      }
+      TextC(dc, text, RECT{S(14), 0, field.right - S(38), field.bottom},
+            g_pal.text, 13);
+      int cx = field.right - S(20), cy = field.bottom / 2;
+      LineC(dc, cx - S(5), cy - S(2), cx, cy + S(3), g_pal.muted, 2);
+      LineC(dc, cx, cy + S(3), cx + S(5), cy - S(2), g_pal.muted, 2);
+      ReleaseDC(hwnd, dc);
+    }
+  }
   if (msg == WM_KILLFOCUS) {
     InvalidateRect(hwnd, nullptr, TRUE);
     if (HWND parent = GetParent(hwnd))
@@ -12021,6 +12182,21 @@ bool ScrollSettingsTo(int target) {
 LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
                              LPARAM lParam) {
   switch (msg) {
+    case WM_NCHITTEST: {
+      // Maschere angolari 4.3.2: solo visive, click alla pagina.
+      bool elements = g_panelAnim > 0.001 || g_menuAnim > 0.001 ||
+                      g_tabMenuOpen || g_tabMenuAnim > 0.001 ||
+                      g_findOpen || g_findAnim > 0.001 ||
+                      g_customizeAnim > 0.001 || g_modalAnim > 0.001 ||
+                      g_toastAnim > 0.001 || g_profileLocked;
+      UiTab* act = ActiveTab();
+      if (!elements && act && act->kind == TabKind::Web) {
+        POINT p{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ScreenToClient(hwnd, &p);
+        if (PointInWebCardCorner(p)) return HTTRANSPARENT;
+      }
+      return HTCLIENT;
+    }
     case WM_PAINT: {
       static bool firstOverlayPaint = true;
       if (g_paintDepth > 0) { ValidateRect(hwnd, nullptr); return 0; }
@@ -12126,6 +12302,10 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
           LogLine("UI: eccezione sconosciuta click overlay " + copy.id);
         }
       } else {
+        if (g_menuOpen)
+          LogLine("UI click overlay senza hit menu x=" +
+                  std::to_string(p.x) + " y=" + std::to_string(p.y) +
+                  " anim=" + std::to_string(g_menuAnim));
         // Click fuori da menu/pannelli/modali li chiude.
         RECT content = ContentRectClient();
         if (g_modalOpen && !RectContains(ModalRect(), p)) {
@@ -12224,7 +12404,9 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
       HDC dc = (HDC)wParam;
       SetBkMode(dc, OPAQUE);
       SetTextColor(dc, g_pal.text);
-      COLORREF bg = LiquidEditColor(g_pal.input);
+      COLORREF bg = msg == WM_CTLCOLORLISTBOX
+                        ? g_pal.surfaceContainerHigh
+                        : LiquidEditColor(g_pal.input);
       HWND ctrl = (HWND)lParam;
       if (ctrl == g_ntSearchEdit) bg = NewTabSearchBg();
       SetBkColor(dc, bg);
@@ -12708,6 +12890,11 @@ void NativeOnTimer(UINT_PTR id) {
       g_sidebarWidthAnim = g_sidebarWidthFrom +
           (g_sidebarWidthTarget - g_sidebarWidthFrom) * e;
       if (g_sidebarAnimT >= 0.999) g_sidebarWidthAnim = -1;
+      // Regione overlay e controlli nativi seguono OGNI frame:
+      // prima restavano alla geometria espansa (ghost rettangolo,
+      // ricerca tagliata, pagina apparentemente sovrapposta).
+      NativeLayoutOverlay();
+      LayoutControls();
       LayoutTabs();
       InvalidateMain();
       InvalidateOverlay();
@@ -12762,9 +12949,7 @@ void NativeOnTimer(UINT_PTR id) {
         (prevToast < 0.999 && g_toastAnim >= 0.999);
     if (overlayAnim || overlayFinished) {
       NativeLayoutOverlay();
-      // 4.3.1: menu/toast/tabmenu non riposizionano controlli nativi.
-      if (g_panelAnim > 0.001 || g_modalAnim > 0.001 || g_findAnim > 0.001 || g_customizeAnim > 0.001)
-        LayoutControls();
+      LayoutControls();  // signature: no-op se nulla cambia
       InvalidateOverlayAnimAreas();
     } else if (g_contentAnim < 0.999) {
       InvalidateOverlay();
@@ -12791,8 +12976,8 @@ void NativeOnTimer(UINT_PTR id) {
       InvalidateMainRect(ToRect(z.tabsViewport));
       InvalidateMainRect(ToRect(z.caption));
       RECT content = ToRect(z.content);
-      InvalidateMainRect(RECT{content.left, content.top - S(2),
-                              content.right, content.top + S(4)});
+      InvalidateMainRect(RECT{content.left, content.top - S(12),
+                              content.right, content.top - S(4)});
       if (popActive) {
         ToolbarGeom tg = GetToolbarGeom();
         InvalidateMainRect(tg.omni);

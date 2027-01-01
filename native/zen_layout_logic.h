@@ -64,7 +64,7 @@ inline Layout Compute(int clientW, int clientH, double scale,
   // Sotto ~860px logici la sidebar estesa mangerebbe la pagina:
   // compatta automatica, senza perdere controlli (icone + menu).
   z.compact = compactSetting || clientW < Scale(scale, 860);
-  int sidebarW = Scale(scale, z.compact ? 88 : 292);
+  int sidebarW = Scale(scale, z.compact ? 84 : 292);
   if (sidebarWidthOverride > 0) {
     sidebarW = sidebarWidthOverride;
     // Durante lo slide il layout interno cambia a meta' percorso.
@@ -82,7 +82,7 @@ inline Layout Compute(int clientW, int clientH, double scale,
   z.content = RectI{sidebarW + gap, top, std::max(sidebarW + gap, clientW - gap),
                     std::max(top, clientH - gap)};
 
-  int pad = Scale(scale, z.compact ? 12 : 20);
+  int pad = Scale(scale, z.compact ? 14 : 20);
   int innerL = pad;
   int innerR = std::max(innerL, sidebarW - pad);
   z.header = RectI{innerL, Scale(scale, 18), innerR, Scale(scale, 74)};
@@ -90,16 +90,18 @@ inline Layout Compute(int clientW, int clientH, double scale,
   if (z.compact) {
     // Navigazione verticale: indietro/avanti/ricarica/home, poi
     // pulsante indirizzo (espande e mette a fuoco), nuova scheda.
-    z.nav = RectI{innerL, Scale(scale, 88), innerR, Scale(scale, 316)};
-    z.address = RectI{innerL, Scale(scale, 328), innerR, Scale(scale, 388)};
-    z.newTab = RectI{innerL, Scale(scale, 400), innerR, Scale(scale, 468)};
-    z.bookmarks = RectI{innerL, Scale(scale, 480), innerR, Scale(scale, 480)};
+    // Compatta 4.3.2: controlli centrati 48-56px, mai blocchi enormi
+    // a tutta larghezza; pagina sempre dopo sidebar+gap.
+    z.nav = RectI{innerL, Scale(scale, 84), innerR, Scale(scale, 292)};
+    z.address = RectI{innerL, Scale(scale, 304), innerR, Scale(scale, 356)};
+    z.newTab = RectI{innerL, Scale(scale, 368), innerR, Scale(scale, 424)};
+    z.bookmarks = RectI{innerL, Scale(scale, 436), innerR, Scale(scale, 436)};
     z.bookmarkRows = 0;
     int bottomH = Scale(scale, 224);
-    z.bottom = RectI{innerL, std::max(Scale(scale, 480), clientH - bottomH),
+    z.bottom = RectI{innerL, std::max(Scale(scale, 436), clientH - bottomH),
                      innerR, std::max(0, clientH - Scale(scale, 12))};
-    z.tabsViewport = RectI{innerL, Scale(scale, 480), innerR,
-                           std::max(Scale(scale, 480), z.bottom.top - Scale(scale, 12))};
+    z.tabsViewport = RectI{innerL, Scale(scale, 436), innerR,
+                           std::max(Scale(scale, 436), z.bottom.top - Scale(scale, 12))};
   } else {
     z.nav = RectI{innerL, Scale(scale, 88), innerR, Scale(scale, 144)};
     z.address = RectI{innerL, Scale(scale, 158), innerR, Scale(scale, 218)};

@@ -52,7 +52,10 @@ int main() {
   // Compatta da impostazione e automatica su finestra stretta.
   Layout c = Compute(1280, 800, 1.0, true, true, 5, false);
   CheckCommon(c);
-  assert(c.compact && c.sidebar.Width() == 88);
+  assert(c.compact && c.sidebar.Width() == 84);
+  assert(c.content.left == 104);  // sidebar 84 + gap 20, mai overlap
+  assert(c.address.Height() == 52 && c.newTab.Height() == 56);
+  assert(c.nav.Height() == 208 && c.tabsViewport.top == 436);
   assert(c.content.Width() > a.content.Width());
   Layout narrow = Compute(760, 700, 1.0, false, false, 0, false);
   CheckCommon(narrow);
