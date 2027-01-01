@@ -80,9 +80,9 @@ inline double Approach(double v, double target, double speed, double dt) {
 // 4.1.4 animazioni visibili: durate finite 160-280ms. Prima lo
 // stato cambiava ma il paint ignorava la trasformazione (solo clip
 // overlay, assente sulle card native): movimento impercepibile.
-inline constexpr double kAnimFastSeconds = 0.16;
-inline constexpr double kAnimSeconds = 0.22;
-inline constexpr double kAnimSlowSeconds = 0.28;
+inline constexpr double kAnimFastSeconds = 0.12;
+inline constexpr double kAnimSeconds = 0.14;
+inline constexpr double kAnimSlowSeconds = 0.18;
 inline double EaseOutCubic(double t) {
   t = std::max(0.0, std::min(1.0, t));
   double u = 1.0 - t;

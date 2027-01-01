@@ -99,7 +99,7 @@ int main() {
   assert(Approach(0.99, 1, 6.0, 0.05) == 1);
   assert(Approach(1, 0, 6.0, 0.016) < 0.91);
   // 4.1.4 animazioni visibili finite.
-  assert(kAnimFastSeconds >= 0.16 && kAnimSlowSeconds <= 0.28);
+  assert(kAnimFastSeconds >= 0.12 && kAnimSlowSeconds <= 0.18);
   assert(EaseOutCubic(0) == 0 && EaseOutCubic(1) == 1);
   assert(EaseOutCubic(0.5) > 0.8);
   assert(AnimStep(0, 1, kAnimSeconds, 0.016) > 0.07);

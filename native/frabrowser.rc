@@ -16,12 +16,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Valerio"
             VALUE "FileDescription", "FraBrowser"
-            VALUE "FileVersion", "4.3.0.0"
+            VALUE "FileVersion", "4.3.1.0"
             VALUE "InternalName", "FraBrowser"
             VALUE "LegalCopyright", "FraBrowser di Valerio"
             VALUE "OriginalFilename", "FraBrowser.exe"
             VALUE "ProductName", "FraBrowser"
-            VALUE "ProductVersion", "4.3.0.0"
+            VALUE "ProductVersion", "4.3.1.0"
         END
     END
     BLOCK "VarFileInfo"

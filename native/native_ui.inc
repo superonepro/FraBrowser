@@ -1,4 +1,4 @@
-// FraBrowser 4.3.0 - VERA Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.3.1 - VERA Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -243,6 +243,10 @@ PanelKind g_panel = PanelKind::None;
 PanelKind g_panelShown = PanelKind::None;
 double g_panelAnim = 0;  // 0 chiuso, 1 aperto
 bool g_menuOpen = false;
+RECT g_pressedRect{};
+bool g_fastSurfacePaint = false;
+int64_t g_menuOpenStartUs = 0;
+int64_t g_panelOpenStartUs = 0;
 double g_menuAnim = 0;
 bool g_customizeOpen = false;
 double g_customizeAnim = 0;
@@ -467,9 +471,9 @@ int UiRadius(int base) {
   return std::max(0, std::min(S(36), S(scaled)));
 }
 double DensityScale() {
-  if (g_settings.density == "compact") return 0.88;
-  if (g_settings.density == "spacious") return 1.12;
-  return 1.0;
+  if (g_settings.density == "compact") return 0.94;
+  if (g_settings.density == "spacious") return 1.20;
+  return 1.08; // 4.3.1: comfortable con respiro reale
 }
 int DensityPx(int base) { return S(base * DensityScale()); }
 bool EffectiveLight();
@@ -510,7 +514,7 @@ bool EffectiveLight() {
 void DeriveMaterialRoles() {
   COLORREF a = AccentColor();
   COLORREF base = g_pal.light ? RGB(255,255,255) : RGB(0x18,0x1a,0x20);
-  // 4.3.0: container davvero tonali/saturi, non tinte quasi bianche.
+  // 4.3.1: container davvero tonali/saturi, non tinte quasi bianche.
   g_pal.primaryContainer = MixColor(base, a, g_pal.light ? 0.34 : 0.46);
   g_pal.onPrimaryContainer = g_pal.light ? MixColor(g_pal.text, a, 0.48)
                                           : MixColor(RGB(255,255,255), a, 0.18);
@@ -2296,11 +2300,9 @@ void SetPanel(PanelKind panel) {
   NativeLayoutOverlay();
   InvalidatePanelArea();
   if (g_overlay && panel != PanelKind::None) SetFocus(g_overlay);
+  if (panel != PanelKind::None) { g_panelOpenStartUs = PerfNowUs(); g_panelAnim = std::max(g_panelAnim, 0.22); }
   KickAnim();
-  InvalidatePanelArea();
-  // Paint sincrono del pannello: i pixel del pannello precedente non
-  // devono sopravvivere nemmeno per un frame.
-  if (g_overlay) UpdateWindow(g_overlay);
+  InvalidatePanelArea(); // niente UpdateWindow sincrono: primo frame dal timer
   if (panel == PanelKind::None) RestoreWebFocus(true);
 }
 void ClosePanels() { SetPanel(PanelKind::None); }
@@ -2319,12 +2321,12 @@ void SetMenu(bool open) {
     HidePanelNativeControls();
   }
   g_menuOpen = open;
+  if (open) { g_menuOpenStartUs = PerfNowUs(); g_menuAnim = std::max(g_menuAnim, 0.25); }
   NativeLayoutOverlay();
   InvalidateOverlayAnimAreas();
   if (open) InvalidatePanelArea();
   if (g_overlay && open) SetFocus(g_overlay);
-  KickAnim();
-  if (g_overlay && open) UpdateWindow(g_overlay);
+  KickAnim(); // niente paint sincrono bloccante
   if (!open) RestoreWebFocus(true);
 }
 void ApplySettingsChange(bool reloadPage) {
@@ -2863,7 +2865,7 @@ void RoundRectC(HDC dc, RECT r, int radius, COLORREF fill,
                   borderW);
 }
 
-// --- Forme Material 3 Expressive 4.3.0 ---
+// --- Forme Material 3 Expressive 4.3.1 ---
 // Squircle/superellisse, archi, scallop e wavy discreti. Sono
 // primitive paint-only: hit/geometria/controlli restano rettangoli
 // deterministici, nessuna nuova finestra e nessuna ricorsione.
@@ -2991,7 +2993,7 @@ void SoftShadow(HDC dc, RECT r, int radius, int blur = -1,
   // strati. Erano decine di path GDI+ alpha a ogni repaint/scroll e
   // rendevano la pagina lentissima su GPU software; bordo+superficie
   // bastano e restano moderni.
-  if (g_settingsFastPaint) return;
+  if (g_settingsFastPaint || g_fastSurfacePaint) return;
   // 3.3.1: ombra sottile stile Chrome, mai blob. Blur/offset/alpha
   // richiesti dai call-site vengono clampati: max ~10px di alone,
   // max 3px di caduta, alpha totale bassa. Senza GDI+ niente ombra
@@ -3478,10 +3480,10 @@ const MenuEntry kMenuRight[] = {
 RECT MenuEntryRect(RECT mr, int col, int index, const MenuEntry* entries) {
   int y = mr.top + S(52);
   for (int i = 0; i < index; ++i)
-    y += entries[i].id[0] ? DensityPx(32) : S(12);
+    y += entries[i].id[0] ? DensityPx(38) : S(12);
   int colW = (mr.right - mr.left) / 2;
   int left = mr.left + col * colW + S(4);
-  int h = entries[index].id[0] ? DensityPx(32) : S(12);
+  int h = entries[index].id[0] ? DensityPx(38) : S(12);
   return RECT{left, y, left + colW - S(8), y + h};
 }
 const MenuEntry kTabMenu[] = {
@@ -3651,7 +3653,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
       }
       int y = mr.top + S(52);
       for (auto& e : kTabMenu) {
-        int h = e.id[0] ? DensityPx(36) : S(12);
+        int h = e.id[0] ? DensityPx(42) : S(12);
         RECT r{mr.left + S(4), y, mr.right - S(4), y + h};
         if (e.id[0] && RectContains(r, p)) {
           out = {r, e.id, g_tabMenuTabId, nullptr};
@@ -3713,12 +3715,12 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
       if (g_panel == PanelKind::History || g_panel == PanelKind::Bookmarks) {
         bool history = g_panel == PanelKind::History;
         const auto& items = history ? g_history : g_bookmarks;
-        int top = pr.top + S(64), itemH = DensityPx(58);
+        int top = pr.top + S(72), itemH = DensityPx(58);
         if (p.y >= top && !items.empty()) {
           int idx = (p.y - top + g_panelScroll) / itemH;
           if (idx >= 0 && idx < (int)items.size()) {
             int y = top + idx * itemH - g_panelScroll;
-            RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+            RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
             if (!history) {
               RECT del{r.right - S(38), r.top + S(16), r.right - S(10), r.bottom - S(16)};
               if (RectContains(del, p)) { out = {del, "bookmark-delete", idx, L"Rimuovi"}; return true; }
@@ -3732,7 +3734,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
       if (g_panel == PanelKind::Downloads) {
         RECT openDir{pr.right - S(186), pr.top + S(12), pr.right - S(62), pr.top + S(48)};
         if (RectContains(openDir, p)) { out = {openDir, "open-downloads", 0, nullptr}; return true; }
-        int top = pr.top + S(64), itemH = DensityPx(76);
+        int top = pr.top + S(72), itemH = DensityPx(76);
         std::vector<int> visible;
         for (size_t i = 0; i < g_downloads.size(); ++i)
           if (g_downloads[i].profile == ActiveWebProfileName())
@@ -3742,7 +3744,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
           if (visibleIdx >= 0 && visibleIdx < (int)visible.size()) {
             int idx = visible[(size_t)visibleIdx];
             int y = top + visibleIdx * itemH - g_panelScroll;
-            RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+            RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
             struct Btn { int right; const char* id; };
             const Btn btns[] = {{16, "download-open"}, {76, "download-folder"},
                                 {136, "download-toggle"}, {196, "download-cancel"}};
@@ -3772,7 +3774,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
           int idx = (p.y - top + g_panelScroll) / itemH;
           if (idx >= 0 && idx < (int)g_profiles.size()) {
             int y = top + idx * itemH - g_panelScroll;
-            RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+            RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
             RECT edit{r.right - S(96), r.top + S(14), r.right - S(52),
                       r.bottom - S(14)};
             if (RectContains(edit, p)) {
@@ -3844,7 +3846,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
           int idx = (p.y - top + g_panelScroll) / itemH;
           if (idx >= 0 && idx < (int)g_extSearchResults.size()) {
             int y = top + idx * itemH - g_panelScroll;
-            RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+            RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
             RECT page{r.right - S(86), r.bottom - S(34), r.right - S(10),
                       r.bottom - S(6)};
             if (RectContains(page, p)) { out = {page, "extension-result-page", idx, nullptr}; return true; }
@@ -3859,7 +3861,7 @@ bool ResolveOverlayHit(POINT p, Hit& out) {
           int idx = (p.y - top + g_panelScroll) / itemH;
           if (idx >= 0 && idx < (int)g_extensions.size()) {
             int y = top + idx * itemH - g_panelScroll;
-            RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+            RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
             RECT toggle{r.left + S(10), r.bottom - S(34), r.left + S(86), r.bottom - S(6)};
             RECT update{r.left + S(92), r.bottom - S(34), r.left + S(168), r.bottom - S(6)};
             RECT pin{r.left + S(174), r.bottom - S(34), r.left + S(230), r.bottom - S(6)};
@@ -4236,7 +4238,7 @@ ToolbarGeom GetToolbarGeom() {
                            header.top + S(48)};
     RECT* navBtns[] = {&g.back, &g.fwd, &g.reload, &g.home};
     for (int i = 0; i < 4; ++i) {
-      int top = nav.top + i * S(52);
+      int top = nav.top + i * S(56);
       *navBtns[i] = RECT{nav.left, top, nav.right, top + S(48)};
     }
     g.lock = g.star = RECT{};
@@ -4244,7 +4246,7 @@ ToolbarGeom GetToolbarGeom() {
     // Cronologia/preferiti/profilo restano nel menu (voci esistenti).
     RECT* util[] = {&g.shield, &g.extPuzzle, &g.downloads, &g.menu};
     for (int i = 0; i < 4; ++i) {
-      int top = bottom.top + i * S(52);
+      int top = bottom.top + i * S(56);
       *util[i] = RECT{bottom.left, top, bottom.right,
                       std::min((long)bottom.bottom, (long)(top + S(48)))};
     }
@@ -4256,7 +4258,7 @@ ToolbarGeom GetToolbarGeom() {
   g.sidebarToggle = RECT{header.right - S(48), header.top, header.right,
                          header.top + S(48)};
   {
-    int gap = S(8);
+    int gap = S(12);
     int w = (nav.right - nav.left - gap * 3) / 4;
     RECT* navBtns[] = {&g.back, &g.fwd, &g.reload, &g.home};
     for (int i = 0; i < 4; ++i) {
@@ -4264,28 +4266,28 @@ ToolbarGeom GetToolbarGeom() {
       *navBtns[i] = RECT{left, nav.top, left + w, nav.bottom};
     }
   }
-  g.lock = RECT{g.omni.left + S(5), g.omni.top + S(5),
-                g.omni.left + S(45), g.omni.bottom - S(5)};
-  g.star = RECT{g.omni.right - S(45), g.omni.top + S(5),
-                g.omni.right - S(5), g.omni.bottom - S(5)};
+  g.lock = RECT{g.omni.left + S(7), g.omni.top + S(7),
+                g.omni.left + S(49), g.omni.bottom - S(7)};
+  g.star = RECT{g.omni.right - S(49), g.omni.top + S(7),
+                g.omni.right - S(7), g.omni.bottom - S(7)};
   // Fondo sidebar: riga estensioni + riga utility.
   {
     int x = bottom.left;
-    int size = S(48), gap = S(8);
+    int size = S(52), gap = S(12);
     for (size_t i = 0; i < g.extIndices.size(); ++i) {
       g.extIcons.push_back(RECT{x, bottom.top, x + size, bottom.top + size});
       x += size + gap;
     }
     if (!g_extensions.empty() && !g_profileLocked)
       g.extPuzzle = RECT{x, bottom.top, x + size, bottom.top + size};
-    int y = bottom.top + S(60);
+    int y = bottom.top + S(68);
     int w = (bottom.right - bottom.left - gap * 4) / 5;
     RECT* util[] = {&g.shield, &g.history, &g.bookmarks, &g.downloads,
                     &g.menu};
     for (int i = 0; i < 5; ++i) {
       int left = bottom.left + i * (w + gap);
       *util[i] = RECT{left, y, left + w,
-                      std::min((long)bottom.bottom, (long)(y + S(52)))};
+                      std::min((long)bottom.bottom, (long)(y + S(56)))};
     }
   }
   return g;
@@ -4430,10 +4432,10 @@ RECT PanelRect() {
     int top = content.top + S(4);
     return RECT{left, top, left + w, top + h};
   }
-  int w = std::min(S(388), (int)(content.right - content.left));
+  int w = std::min(S(420), (int)(content.right - content.left));
   // Pannello glass flottante dentro la card, margine Zen.
-  return RECT{content.right - w - S(10), content.top + S(10),
-              content.right - S(10), content.bottom - S(10)};
+  return RECT{content.right - w - S(16), content.top + S(16),
+              content.right - S(16), content.bottom - S(16)};
 }
 SitePanelGeom SitePanelGeometry(RECT pr) {
   SitePanelGeom g;
@@ -4453,11 +4455,11 @@ SitePanelGeom SitePanelGeometry(RECT pr) {
 }
 RECT MenuRect() {
   RECT c = ContentRectClient();
-  int w = std::min(S(600), (int)(c.right - c.left) - S(16));
+  int w = std::min(S(640), (int)(c.right - c.left) - S(24));
   auto columnH = [](const MenuEntry* entries, size_t count) {
     int h = S(52);
     for (size_t i = 0; i < count; ++i)
-      h += entries[i].id[0] ? DensityPx(32) : S(12);
+      h += entries[i].id[0] ? DensityPx(38) : S(12);
     return h;
   };
   int wanted = std::max(
@@ -4471,8 +4473,8 @@ RECT MenuRect() {
 }
 RECT TabMenuRect() {
   RECT c = ClientRect(g_hwnd);
-  int w = S(312), h = S(64);
-  for (auto& e : kTabMenu) h += e.id[0] ? DensityPx(36) : S(12);
+  int w = S(340), h = S(72);
+  for (auto& e : kTabMenu) h += e.id[0] ? DensityPx(42) : S(12);
   int left = std::max(S(4), std::min((int)g_tabMenuPos.x, (int)c.right - w - S(4)));
   int top = std::max(S(4), std::min((int)g_tabMenuPos.y, (int)c.bottom - h - S(4)));
   return RECT{left, top, left + w, top + h};
@@ -4642,10 +4644,10 @@ RECT CustomizeButtonRect() {
 }
 RECT NewTabSearchRect() {
   RECT content = ContentRectClient();
-  int w = std::min(S(680), (int)(content.right - content.left - S(40)));
+  int w = std::min(S(720), (int)(content.right - content.left - S(64)));
   int cx = (content.left + content.right) / 2;
   int cy = content.top + (content.bottom - content.top) / 2 + S(10);
-  return RECT{cx - w / 2, cy - S(30), cx + w / 2, cy + S(30)};
+  return RECT{cx - w / 2, cy - S(32), cx + w / 2, cy + S(32)};
 }
 
 // Impostazioni: layout deterministico condiviso da paint/controlli/hit.
@@ -4674,11 +4676,11 @@ fblogic::DefaultBrowserStatus DefaultBrowserStatusCached(bool force = false) {
 }
 std::vector<SetItem> BuildSettingsLayoutFresh(int& totalH) {
   std::vector<SetItem> items;
-  int y = S(20);
+  int y = S(28);
   auto add = [&](const char* id, int h, bool cs = false, bool ce = false) {
     int scaled = std::string(id) == "title" || cs ? S(h) : DensityPx(h);
     items.push_back({id, y, scaled, cs, ce});
-    y += scaled;
+    y += scaled + (cs ? S(4) : S(6)); // 4.3.1 respiro tra righe
   };
   add("title", 52);
   add("card-profiles", 44, true);
@@ -5435,7 +5437,7 @@ void PaintAuroraBackdropRaw(HDC dc, RECT r, const RECT& dirty) {
 }
 void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
                       int alpha, bool strong) {
-  // 4.3.0 VERA Material 3 Expressive: squircle/pill tonali, arco
+  // 4.3.1 VERA Material 3 Expressive: squircle/pill tonali, arco
   // interno secondary/tertiary, state layer evidente. Nome storico
   // mantenuto per hit/animazioni; niente speculare/striscia bianca.
   if (r.right <= r.left || r.bottom <= r.top) return;
@@ -5455,7 +5457,7 @@ void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
   // Arco tonale interno: firma espressiva visibile su card/pannelli,
   // discreto sui controlli piccoli. Mai sotto EDIT (input ridipinge
   // banda opaca esatta dopo questa superficie).
-  if (w >= S(96) && h >= S(44)) {
+  if (!g_fastSurfacePaint && w >= S(96) && h >= S(44)) {
     RECT arch = r;
     InflateRect(&arch, -S(3), -S(3));
     arch.bottom = r.top + std::max(S(14), h * 42 / 100);
@@ -6263,19 +6265,19 @@ void PaintNewTab(HDC dc, RECT content) {
       for (auto& c : g_customShortcuts) allCache.push_back(c);
     }
     const std::vector<ShortcutItem>& all = allCache;
-    int tileW = S(116), tileH = S(116);
+    int tileW = S(132), tileH = S(132); // cella con gap: tile inset 8
     int perRow = std::max(1, std::min((int)all.size() + 1,
                                       (int)((content.right - content.left - S(32)) /
                                             tileW)));
     int rows = (int)((all.size() + 1 + perRow - 1) / perRow);
-    int startY = search.bottom + S(34);
+    int startY = search.bottom + S(42);
     for (size_t i = 0; i <= all.size(); ++i) {
       int row = (int)i / perRow, col = (int)i % perRow;
       int rowCount = std::min(perRow, (int)all.size() + 1 - row * perRow);
       int rowW = rowCount * tileW;
       int x = cx - rowW / 2 + col * tileW;
       int y = startY + row * tileH + (int)std::lround(rise * (1.0 + std::min<size_t>(i, 8) * 0.12));
-      RECT tile{x, y, x + tileW, y + tileH};
+      RECT tile{x + S(8), y + S(8), x + tileW - S(8), y + tileH - S(8)};
       if (!RectsIntersect(tile, g_paintDirty)) continue;
       bool isAdd = i == all.size();
       bool hover = HitHovered(isAdd ? "nt-add" : "nt-shortcut", (int64_t)i);
@@ -6288,9 +6290,9 @@ void PaintNewTab(HDC dc, RECT content) {
                                        : g_pal.surfaceContainerHigh;
       PaintLiquidGlass(dc, tileDraw, S(34), tileBase, hover ? 252 : 224, hover);
       RECT circle{cx, 0, cx, 0};
-      circle = RECT{tile.left + (tileW - S(60)) / 2, tile.top + S(10) + lift,
-                    tile.left + (tileW + S(60)) / 2,
-                    tile.top + S(70) + lift};
+      circle = RECT{tile.left + (tile.right-tile.left-S(60))/2, tile.top + S(12) + lift,
+                    tile.left + (tile.right-tile.left+S(60))/2,
+                    tile.top + S(72) + lift};
       SoftShadow(dc, circle, S(16), S(8), S(2), g_pal.light ? 34 : 56);
       PaintScallopBadge(dc, circle, hover ? g_pal.primaryContainer : g_pal.card, 255);
       if (isAdd) {
@@ -6299,7 +6301,7 @@ void PaintNewTab(HDC dc, RECT content) {
         LineC(dc, ccx - S(9), ccy, ccx + S(9), ccy, g_pal.muted, 2);
         LineC(dc, ccx, ccy - S(9), ccx, ccy + S(9), g_pal.muted, 2);
         TextC(dc, L"Aggiungi",
-              RECT{tile.left, tile.top + S(78) + lift, tile.right,
+              RECT{tile.left + S(6), tile.top + S(82) + lift, tile.right - S(6),
                    tile.bottom + lift},
               g_pal.text, 13, FW_NORMAL,
               DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -6310,8 +6312,8 @@ void PaintNewTab(HDC dc, RECT content) {
         TextC(dc, initial, circle, g_pal.text, 20, FW_SEMIBOLD,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         TextC(dc, W(all[i].name),
-              RECT{tile.left + S(4), tile.top + S(78) + lift,
-                   tile.right - S(4), tile.bottom + lift},
+              RECT{tile.left + S(8), tile.top + S(82) + lift,
+                   tile.right - S(8), tile.bottom + lift},
               g_pal.text, 13, FW_NORMAL,
               DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
         AddHit(g_overlayHits, tile, "nt-shortcut", (int64_t)i);
@@ -6331,12 +6333,12 @@ void PaintNewTab(HDC dc, RECT content) {
     }
     // Widget reali riferimento: calendario mese corrente + timer focus.
     {
-      int wy = startY + rows * tileH + S(18) + (int)std::lround(rise * 1.6);
+      int wy = startY + rows * tileH + S(28) + (int)std::lround(rise * 1.6);
       int ww = std::min(S(300), (int)(content.right-content.left-S(72))/2);
       int wh = S(220);
       if (ww >= S(230) && wy + wh <= content.bottom - S(64)) {
-        RECT cal{cx - ww - S(8), wy, cx - S(8), wy + wh};
-        RECT tim{cx + S(8), wy, cx + ww + S(8), wy + wh};
+        RECT cal{cx - ww - S(12), wy, cx - S(12), wy + wh};
+        RECT tim{cx + S(12), wy, cx + ww + S(12), wy + wh};
         SoftShadow(dc, cal, S(30), S(12), S(4), g_pal.light ? 40 : 66);
         PaintLiquidGlass(dc, cal, S(32), g_pal.secondaryContainer, 238, true);
         SoftShadow(dc, tim, S(30), S(12), S(4), g_pal.light ? 40 : 66);
@@ -7177,7 +7179,7 @@ void PaintSettings(HDC dc, RECT content) {
 void PaintPanelList(HDC dc, RECT pr, const std::vector<LinkItem>& items,
                     const std::wstring& emptyText, bool deletable,
                     const char* openId, const char* deleteId) {
-  int top = pr.top + S(64);
+  int top = pr.top + S(72);
   int viewH = pr.bottom - top - S(12);
   int itemH = DensityPx(58);
   g_panelContentH = (int)items.size() * itemH + S(12);
@@ -7197,7 +7199,7 @@ void PaintPanelList(HDC dc, RECT pr, const std::vector<LinkItem>& items,
                          first + (size_t)(viewH / itemH) + 2);
   for (size_t i = first; i < last; ++i) {
     int y = top + (int)i * itemH - g_panelScroll;
-    RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+    RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
     if (r.bottom < top || r.top > pr.bottom) continue;
     if (HitHovered(openId, (int64_t)i))
       RoundRectC(dc, r, S(11), g_pal.hover);
@@ -7266,7 +7268,7 @@ void PaintProfilesPanel(HDC dc, RECT pr) {
   for (size_t i = 0; i < g_profiles.size(); ++i) {
     const UserProfile& profile = g_profiles[i];
     int y = top + (int)i * itemH - g_panelScroll;
-    RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+    RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
     if (r.bottom < top || r.top > top + viewH) continue;
     bool isActive = profile.id == g_activeProfileId;
     if (isActive || HitHovered("profile-switch", (int64_t)i))
@@ -7459,7 +7461,7 @@ struct AnimShift {
   HDC dc; int saved; RECT veil; int veilAlpha;
   AnimShift(HDC d, int dx, int dy, RECT r, double progress)
       : dc(d), saved(SaveDC(d)), veil(r),
-        veilAlpha(fbperf::FadeVeilAlpha(progress, 120)) {
+        veilAlpha(fbperf::FadeVeilAlpha(progress, 44)) {
     OffsetRect(&veil, dx, dy);
     SetViewportOrgEx(dc, dx, dy, nullptr);
   }
@@ -7483,6 +7485,7 @@ void PaintCloseButton(HDC dc, RECT surface, const char* id) {
 }
 void PaintPanel(HDC dc) {
   if (g_panelShown == PanelKind::None || g_panelAnim <= 0.001) return;
+  g_fastSurfacePaint = g_panelAnim < 0.999;
   RECT pr = PanelRect();
   AnimShift shift(dc, fbperf::SlideOffset(g_panelAnim, S(34)), 0, pr, g_panelAnim);
   if (g_panelShown == PanelKind::Site) {
@@ -7620,6 +7623,7 @@ void PaintPanel(HDC dc) {
 }
 void PaintMenu(HDC dc) {
   if (g_menuAnim <= 0.001) return;
+  g_fastSurfacePaint = g_menuAnim < 0.999;
   RECT mr = MenuRect();
   AnimShift shift(dc, 0, -fbperf::SlideOffset(g_menuAnim, S(22)), mr, g_menuAnim);
   SoftShadow(dc, mr, S(8), S(10), S(3), g_pal.light ? 42 : 80);
@@ -7676,6 +7680,7 @@ void PaintMenu(HDC dc) {
         FW_NORMAL, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
   AddHit(g_overlayHits, minus, "zoom-out", 0, L"Riduci");
   AddHit(g_overlayHits, plus, "zoom-in", 0, L"Aumenta");
+  g_fastSurfacePaint = false;
 }
 void PaintTabMenu(HDC dc) {
   if (g_tabMenuAnim <= 0.001) return;
@@ -7690,7 +7695,7 @@ void PaintTabMenu(HDC dc) {
   PaintCloseButton(dc, mr, "tabmenu-close-menu");
   int y = mr.top + S(52);
   for (auto& e : kTabMenu) {
-    int h = e.id[0] ? DensityPx(36) : S(12);
+    int h = e.id[0] ? DensityPx(42) : S(12);
     RECT r{mr.left + S(4), y, mr.right - S(4), y + h};
     if (!e.id[0]) {
       LineC(dc, r.left + S(8), (r.top + r.bottom) / 2, r.right - S(8),
@@ -7760,7 +7765,7 @@ void PaintDownloadsPanel(HDC dc, RECT pr) {
         g_pal.text, 16, FW_SEMIBOLD);
   PaintButton(dc, RECT{pr.right - S(186), pr.top + S(12), pr.right - S(62),
                        pr.top + S(48)}, L"Apri cartella", "open-downloads");
-  int top = pr.top + S(64), itemH = DensityPx(76);
+  int top = pr.top + S(72), itemH = DensityPx(76);
   int viewH = pr.bottom - top - S(12);
   std::vector<int> visible;
   for (size_t i = 0; i < g_downloads.size(); ++i)
@@ -7783,7 +7788,7 @@ void PaintDownloadsPanel(HDC dc, RECT pr) {
     size_t i = (size_t)visible[visibleIndex];
     auto& d = g_downloads[i];
     int y = top + (int)visibleIndex * itemH - g_panelScroll;
-    RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+    RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
     if (HitHovered("download-open", (int64_t)i)) PaintLiquidGlass(dc, r, S(22), g_pal.secondaryContainer, 246, true);
     TextC(dc, W(d.name), RECT{r.left + S(10), r.top + S(5), r.right - S(10), r.top + S(27)},
           g_pal.text, 13);
@@ -7886,7 +7891,7 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
     for (size_t i = 0; i < g_extSearchResults.size(); ++i) {
       const auto& e = g_extSearchResults[i];
       int y = top + (int)i * itemH - g_panelScroll;
-      RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+      RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
       if (r.bottom < top || r.top > pr.bottom) continue;
       if (HitHovered("extension-result-install", (int64_t)i))
         PaintLiquidGlass(dc, r, S(22), g_pal.secondaryContainer, 246, true);
@@ -7939,7 +7944,7 @@ void PaintExtensionsPanel(HDC dc, RECT pr) {
     for (size_t i = 0; i < g_extensions.size(); ++i) {
       auto& e = g_extensions[i];
       int y = top + (int)i * itemH - g_panelScroll;
-      RECT r{pr.left + S(8), y, pr.right - S(8), y + itemH};
+      RECT r{pr.left + S(14), y + S(3), pr.right - S(14), y + itemH - S(3)};
       if (r.bottom < top || r.top > pr.bottom) continue;
       if (HitHovered("extension-action", (int64_t)i))
         PaintLiquidGlass(dc, r, S(22), g_pal.secondaryContainer, 246, true);
@@ -8370,10 +8375,10 @@ void PaintOverlay(HDC paintDc, const RECT& dirty) {
   // Mai pannello e menu nello stesso paint (3.4.1).
   if (!g_menuOpen && g_panelAnim > 0.001 &&
       RectsIntersect(dirty, PanelRect()))
-    PaintPanel(dc);
+    PaintPanel(dc); g_fastSurfacePaint = false;
   if (!g_profileLocked && g_panel == PanelKind::None &&
       g_menuAnim > 0.001 && RectsIntersect(dirty, MenuRect()))
-    PaintMenu(dc);
+    PaintMenu(dc); g_fastSurfacePaint = false;
   if (g_tabMenuAnim > 0.001 && RectsIntersect(dirty, TabMenuRect())) PaintTabMenu(dc);
   if (g_findAnim > 0.001 && RectsIntersect(dirty, FindRect())) PaintFindBar(dc);
   if (g_panel == PanelKind::None && !g_menuOpen &&
@@ -12108,7 +12113,7 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
       }
       if (hit) {
         Hit copy = *hit;
-        g_pressedId = copy.id;
+        g_pressedId = copy.id; g_pressedRect = copy.r;
         RECT pr = copy.r; InflateRect(&pr, S(6), S(6));
         InvalidateOverlayRect(pr);
         LogLine("UI click overlay id=" + copy.id + " data=" +
@@ -12144,8 +12149,7 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
     case WM_LBUTTONUP:
       g_dragScrollSettings = g_dragScrollPanel = false;
       if (!g_pressedId.empty()) {
-        g_pressedId.clear();
-        InvalidateOverlay();
+        g_pressedId.clear(); RECT pr=g_pressedRect; InflateRect(&pr,S(6),S(6)); InvalidateOverlayRect(pr);
       }
       ReleaseCapture();
       return 0;
@@ -12739,6 +12743,12 @@ void NativeOnTimer(UINT_PTR id) {
     // restava alla reveal del tick precedente e la fascia finale del
     // menu (bordo/ombra/fondo) non veniva mai esposta ne' ridipinta,
     // lasciando un rettangolo fantasma con i pixel vecchi sotto.
+    if (g_menuOpen && prevMenu < 0.999 && g_menuAnim >= 0.999 && g_menuOpenStartUs) {
+      char buf[128]; snprintf(buf,sizeof(buf),"Perf: apertura menu %.1f ms",(PerfNowUs()-g_menuOpenStartUs)/1000.0); LogLine(buf); g_menuOpenStartUs=0;
+    }
+    if (g_panel != PanelKind::None && prevPanel < 0.999 && g_panelAnim >= 0.999 && g_panelOpenStartUs) {
+      char buf[128]; snprintf(buf,sizeof(buf),"Perf: apertura pannello %.1f ms",(PerfNowUs()-g_panelOpenStartUs)/1000.0); LogLine(buf); g_panelOpenStartUs=0;
+    }
     bool overlayFinished =
         (prevPanel > 0.001 && g_panelAnim <= 0.001) ||
         (prevMenu > 0.001 && g_menuAnim <= 0.001) ||
@@ -12752,9 +12762,9 @@ void NativeOnTimer(UINT_PTR id) {
         (prevToast < 0.999 && g_toastAnim >= 0.999);
     if (overlayAnim || overlayFinished) {
       NativeLayoutOverlay();
-      // Controlli solo se pannello/modale si muovono (combo/edit):
-      // menu/toast/customize non hanno controlli da riposizionare.
-      LayoutControls();
+      // 4.3.1: menu/toast/tabmenu non riposizionano controlli nativi.
+      if (g_panelAnim > 0.001 || g_modalAnim > 0.001 || g_findAnim > 0.001 || g_customizeAnim > 0.001)
+        LayoutControls();
       InvalidateOverlayAnimAreas();
     } else if (g_contentAnim < 0.999) {
       InvalidateOverlay();
@@ -13012,7 +13022,7 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       }
       if (hit) {
         Hit copy = *hit;
-        g_pressedId = copy.id;
+        g_pressedId = copy.id; g_pressedRect = copy.r;
         RECT pr = copy.r; InflateRect(&pr, S(6), S(6));
         InvalidateMainRect(pr);
         LogLine("UI click chrome id=" + copy.id);
@@ -13034,9 +13044,7 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
     }
     case WM_LBUTTONUP: {
       if (!g_pressedId.empty()) {
-        g_pressedId.clear();
-        InvalidateMain();
-        InvalidateOverlay();
+        g_pressedId.clear(); RECT pr=g_pressedRect; InflateRect(&pr,S(6),S(6)); InvalidateMainRect(pr); InvalidateOverlayRect(pr);
       }
       if (g_captionPressed) {
         POINT screen{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
