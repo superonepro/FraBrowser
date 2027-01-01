@@ -32,27 +32,27 @@ int main() {
   Layout a = Compute(1280, 800, 1.0, false, false, 0, false);
   CheckCommon(a);
   assert(!a.compact);
-  assert(a.sidebar.Width() == 248);
-  assert(a.content.left == 262 && a.content.top == 48);
-  assert(a.content.right == 1266 && a.content.bottom == 786);
+  assert(a.sidebar.Width() == 276);
+  assert(a.content.left == 292 && a.content.top == 48);
+  assert(a.content.right == 1264 && a.content.bottom == 784);
   assert(a.bookmarkRows == 0);
 
-  // Bookmarks verticali: max 4 righe, schede sotto, niente overlap.
+  // Bookmarks verticali: max 3 righe, schede sotto, niente overlap.
   Layout b = Compute(1440, 900, 1.0, false, true, 9, false);
   CheckCommon(b);
-  assert(b.bookmarkRows == 4);
+  assert(b.bookmarkRows == 3);
   for (int i = 0; i < b.bookmarkRows; ++i) {
     RectI r = BookmarkRow(b, 1.0, i);
     assert(Contains(b.bookmarks, r));
     assert(!Intersects(r, b.newTab));
     if (i) assert(!Intersects(r, BookmarkRow(b, 1.0, i - 1)));
   }
-  assert(BookmarkRow(b, 1.0, 4).Empty());
+  assert(BookmarkRow(b, 1.0, 3).Empty());
 
   // Compatta da impostazione e automatica su finestra stretta.
   Layout c = Compute(1280, 800, 1.0, true, true, 5, false);
   CheckCommon(c);
-  assert(c.compact && c.sidebar.Width() == 72);
+  assert(c.compact && c.sidebar.Width() == 84);
   assert(c.content.Width() > a.content.Width());
   Layout narrow = Compute(760, 700, 1.0, false, false, 0, false);
   CheckCommon(narrow);
@@ -62,14 +62,14 @@ int main() {
   // DPI 150%: proporzioni conservate.
   Layout d = Compute(1920, 1080, 1.5, false, true, 2, false);
   CheckCommon(d);
-  assert(d.sidebar.Width() == 372);
+  assert(d.sidebar.Width() == 414);
   assert(d.content.top == 72);
-  assert(d.radius == 36);
+  assert(d.radius == 48);
 
   // DPI 200% + scala UI 1.08 (4.0.2): geometria proporzionale.
   Layout e = Compute(2560, 1600, 2.16, false, false, 0, false);
   CheckCommon(e);
-  assert(e.sidebar.Width() == 536);
+  assert(e.sidebar.Width() == 596);
   assert(e.content.top == 104);
 
   // Fullscreen: solo contenuto, niente sidebar/caption.
@@ -80,7 +80,7 @@ int main() {
   // Scroll schede clampato.
   assert(ClampTabScroll(-50, 30, a, 1.0) == 0);
   int maxScroll = ClampTabScroll(100000, 30, a, 1.0);
-  assert(maxScroll == 30 * 44 + 29 * 6 - a.tabsViewport.Height());
+  assert(maxScroll == 30 * 56 + 29 * 8 - a.tabsViewport.Height());
   assert(ClampTabScroll(100, 2, a, 1.0) == 0);
 
   std::printf("zen_layout_logic_test OK (content %dx%d, viewport %d)\n",

@@ -54,7 +54,7 @@ inline Layout Compute(int clientW, int clientH, double scale,
   if (scale <= 0) scale = 1.0;
   z.client = RectI{0, 0, clientW, clientH};
   z.fullscreen = fullscreen;
-  z.radius = Scale(scale, 24);
+  z.radius = Scale(scale, 32);
   if (fullscreen) {
     z.content = z.client;
     z.radius = 0;
@@ -64,11 +64,11 @@ inline Layout Compute(int clientW, int clientH, double scale,
   // Sotto ~860px logici la sidebar estesa mangerebbe la pagina:
   // compatta automatica, senza perdere controlli (icone + menu).
   z.compact = compactSetting || clientW < Scale(scale, 860);
-  int sidebarW = Scale(scale, z.compact ? 72 : 248);
+  int sidebarW = Scale(scale, z.compact ? 84 : 276);
   if (sidebarWidthOverride > 0) {
     sidebarW = sidebarWidthOverride;
     // Durante lo slide il layout interno cambia a meta' percorso.
-    z.compact = sidebarW < Scale(scale, 160);
+    z.compact = sidebarW < Scale(scale, 180);
   }
   // Finestra piccolissima: lascia sempre almeno 240px logici alla card.
   int minContent = Scale(scale, 240);
@@ -76,63 +76,63 @@ inline Layout Compute(int clientW, int clientH, double scale,
     sidebarW = std::max(Scale(scale, 56), clientW - minContent - Scale(scale, 20));
   z.sidebar = RectI{0, 0, sidebarW, clientH};
 
-  int gap = Scale(scale, 14);
+  int gap = Scale(scale, 16);
   int top = Scale(scale, 48);  // caption/drag sopra la card flottante
   z.caption = RectI{sidebarW, 0, clientW, top};
   z.content = RectI{sidebarW + gap, top, std::max(sidebarW + gap, clientW - gap),
                     std::max(top, clientH - gap)};
 
-  int pad = Scale(scale, z.compact ? 9 : 14);
+  int pad = Scale(scale, z.compact ? 10 : 16);
   int innerL = pad;
   int innerR = std::max(innerL, sidebarW - pad);
-  z.header = RectI{innerL, Scale(scale, 12), innerR, Scale(scale, 54)};
+  z.header = RectI{innerL, Scale(scale, 14), innerR, Scale(scale, 66)};
 
   if (z.compact) {
     // Navigazione verticale: indietro/avanti/ricarica/home, poi
     // pulsante indirizzo (espande e mette a fuoco), nuova scheda.
-    z.nav = RectI{innerL, Scale(scale, 62), innerR, Scale(scale, 248)};
-    z.address = RectI{innerL, Scale(scale, 254), innerR, Scale(scale, 298)};
-    z.newTab = RectI{innerL, Scale(scale, 304), innerR, Scale(scale, 348)};
-    z.bookmarks = RectI{innerL, Scale(scale, 352), innerR, Scale(scale, 352)};
+    z.nav = RectI{innerL, Scale(scale, 76), innerR, Scale(scale, 284)};
+    z.address = RectI{innerL, Scale(scale, 292), innerR, Scale(scale, 348)};
+    z.newTab = RectI{innerL, Scale(scale, 356), innerR, Scale(scale, 420)};
+    z.bookmarks = RectI{innerL, Scale(scale, 424), innerR, Scale(scale, 424)};
     z.bookmarkRows = 0;
-    int bottomH = Scale(scale, 184);
-    z.bottom = RectI{innerL, std::max(Scale(scale, 356), clientH - bottomH),
+    int bottomH = Scale(scale, 208);
+    z.bottom = RectI{innerL, std::max(Scale(scale, 428), clientH - bottomH),
                      innerR, std::max(0, clientH - Scale(scale, 8))};
-    z.tabsViewport = RectI{innerL, Scale(scale, 356), innerR,
-                           std::max(Scale(scale, 356), z.bottom.top - Scale(scale, 8))};
+    z.tabsViewport = RectI{innerL, Scale(scale, 428), innerR,
+                           std::max(Scale(scale, 428), z.bottom.top - Scale(scale, 10))};
   } else {
-    z.nav = RectI{innerL, Scale(scale, 62), innerR, Scale(scale, 106)};
-    z.address = RectI{innerL, Scale(scale, 114), innerR, Scale(scale, 158)};
-    int y = Scale(scale, 168);
+    z.nav = RectI{innerL, Scale(scale, 76), innerR, Scale(scale, 128)};
+    z.address = RectI{innerL, Scale(scale, 138), innerR, Scale(scale, 194)};
+    int y = Scale(scale, 206);
     if (bookmarksBar) {
-      z.bookmarkRows = std::min(std::max(0, bookmarkCount), 4);
-      int h = z.bookmarkRows * Scale(scale, 36) +
-              (z.bookmarkRows ? Scale(scale, 10) : Scale(scale, 32));
+      z.bookmarkRows = std::min(std::max(0, bookmarkCount), 3);
+      int h = z.bookmarkRows * Scale(scale, 40) +
+              (z.bookmarkRows ? Scale(scale, 12) : Scale(scale, 36));
       z.bookmarks = RectI{innerL, y, innerR, y + h};
-      y = z.bookmarks.bottom + Scale(scale, 10);
+      y = z.bookmarks.bottom + Scale(scale, 12);
     } else {
       z.bookmarks = RectI{innerL, y, innerR, y};
     }
-    z.newTab = RectI{innerL, y, innerR, y + Scale(scale, 44)};
-    int tabsTop = z.newTab.bottom + Scale(scale, 8);
-    int bottomH = Scale(scale, 112);
+    z.newTab = RectI{innerL, y, innerR, y + Scale(scale, 58)};
+    int tabsTop = z.newTab.bottom + Scale(scale, 30);
+    int bottomH = Scale(scale, 126);
     z.bottom = RectI{innerL, std::max(tabsTop, clientH - bottomH), innerR,
-                     std::max(0, clientH - Scale(scale, 8))};
+                     std::max(0, clientH - Scale(scale, 12))};
     z.tabsViewport = RectI{innerL, tabsTop, innerR,
-                           std::max(tabsTop, z.bottom.top - Scale(scale, 8))};
+                           std::max(tabsTop, z.bottom.top - Scale(scale, 12))};
   }
   return z;
 }
 
 inline RectI BookmarkRow(const Layout& z, double scale, int index) {
   if (index < 0 || index >= z.bookmarkRows) return RectI{};
-  int h = Scale(scale, 36);
+  int h = Scale(scale, 40);
   int top = z.bookmarks.top + index * h;
   return RectI{z.bookmarks.left, top, z.bookmarks.right, top + h};
 }
 
-inline int TabHeight(double scale) { return Scale(scale, 44); }
-inline int TabGap(double scale) { return Scale(scale, 6); }
+inline int TabHeight(double scale) { return Scale(scale, 56); }
+inline int TabGap(double scale) { return Scale(scale, 8); }
 
 // Scroll verticale schede: clamp deterministico.
 inline int ClampTabScroll(int scroll, int tabCount, const Layout& z,
