@@ -92,8 +92,17 @@ inline double AnimStep(double v, double target, double duration, double dt) {
   if (duration <= 0) return target;
   return Approach(v, target, 1.0 / duration, dt);
 }
+// 4.2.0 Material Expressive spring: overshoot piccolo e finito,
+// niente rimbalzo infinito; reduced motion resta gestito dai caller.
+inline double EaseOutSpring(double t) {
+  t = std::max(0.0, std::min(1.0, t));
+  if (t <= 0.0) return 0.0;
+  if (t >= 1.0) return 1.0;
+  double u = t - 1.0;
+  return 1.0 + 2.2 * u * u * u + 1.2 * u * u;
+}
 inline int SlideOffset(double progress, int distance) {
-  return (int)std::lround((1.0 - EaseOutCubic(progress)) * distance);
+  return (int)std::lround((1.0 - EaseOutSpring(progress)) * distance);
 }
 inline int FadeVeilAlpha(double progress, int maxAlpha = 150) {
   return (int)std::lround((1.0 - EaseOutCubic(progress)) * maxAlpha);

@@ -1,4 +1,4 @@
-// FraBrowser 4.1.5 - UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.2.0 - Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -72,6 +72,10 @@ struct Hit {
 struct Palette {
   COLORREF strip, toolbar, tabActive, tabHover, pill, pillFocus, text, muted;
   COLORREF hover, border, panel, card, input, accent, shadow, ntBg1, ntBg2;
+  // Material 3 Expressive roles (4.2.0), derivati tonalmente dall'accento.
+  COLORREF primaryContainer, onPrimaryContainer, secondaryContainer;
+  COLORREF tertiaryContainer, surfaceContainer, surfaceContainerHigh;
+  COLORREF outlineVariant;
   bool light = false;
 };
 
@@ -473,6 +477,20 @@ bool EffectiveLight() {
   if (g_settings.theme == "system") return SystemLightTheme();
   return false;
 }
+void DeriveMaterialRoles() {
+  COLORREF a = AccentColor();
+  COLORREF base = g_pal.light ? RGB(255,255,255) : RGB(0x18,0x1a,0x20);
+  g_pal.primaryContainer = MixColor(base, a, g_pal.light ? 0.22 : 0.34);
+  g_pal.onPrimaryContainer = g_pal.light ? MixColor(g_pal.text, a, 0.35)
+                                          : MixColor(RGB(255,255,255), a, 0.25);
+  g_pal.secondaryContainer = MixColor(base, RGB(0x7c,0x5c,0xff),
+                                      g_pal.light ? 0.16 : 0.28);
+  g_pal.tertiaryContainer = MixColor(base, RGB(0x00,0xa8,0x96),
+                                     g_pal.light ? 0.15 : 0.27);
+  g_pal.surfaceContainer = MixColor(g_pal.panel, a, g_pal.light ? 0.05 : 0.08);
+  g_pal.surfaceContainerHigh = MixColor(g_pal.card, a, g_pal.light ? 0.09 : 0.13);
+  g_pal.outlineVariant = MixColor(g_pal.border, a, 0.18);
+}
 void RefreshPalette() {
   g_pal.light = EffectiveLight();
   if (g_settings.customTheme) {
@@ -499,28 +517,31 @@ void RefreshPalette() {
     g_pal.ntBg1 = HexColorOr(g_settings.customNtBg1, surface);
     g_pal.ntBg2 = HexColorOr(g_settings.customNtBg2, bg);
     (void)accent;
+    DeriveMaterialRoles();
     return;
   }
   if (g_pal.light) {
     // Liquid Glass chiaro azzurro/bianco (riferimento Valerio 4.1.0):
     // shell azzurro chiarissimo, card bianche, testo scuro minimale.
-    g_pal.strip = RGB(0xdc, 0xec, 0xff);
-    g_pal.toolbar = RGB(0xf4, 0xf9, 0xff);
-    g_pal.tabActive = RGB(0xff, 0xff, 0xff);
-    g_pal.tabHover = RGB(0xe8, 0xf2, 0xff);
-    g_pal.pill = RGB(0xff, 0xff, 0xff);
+    // Material 3 Expressive chiaro: surface tonale azzurro/bianco,
+    // primary container evidente per tab attiva/stati selezionati.
+    g_pal.strip = RGB(0xe3, 0xee, 0xff);
+    g_pal.toolbar = RGB(0xf2, 0xf7, 0xff);
+    g_pal.tabActive = RGB(0xcf, 0xe1, 0xff);
+    g_pal.tabHover = RGB(0xe1, 0xed, 0xff);
+    g_pal.pill = RGB(0xe9, 0xf1, 0xff);
     g_pal.pillFocus = RGB(0xff, 0xff, 0xff);
-    g_pal.text = RGB(0x17, 0x20, 0x33);
-    g_pal.muted = RGB(0x68, 0x73, 0x86);
-    g_pal.hover = RGB(0xe3, 0xef, 0xff);
-    g_pal.border = RGB(0xc7, 0xd9, 0xf2);
-    g_pal.panel = RGB(0xf8, 0xfb, 0xff);
+    g_pal.text = RGB(0x16, 0x1f, 0x33);
+    g_pal.muted = RGB(0x5d, 0x6b, 0x82);
+    g_pal.hover = RGB(0xda, 0xe8, 0xff);
+    g_pal.border = RGB(0xbd, 0xd2, 0xef);
+    g_pal.panel = RGB(0xf6, 0xfa, 0xff);
     g_pal.card = RGB(0xff, 0xff, 0xff);
-    g_pal.input = RGB(0xff, 0xff, 0xff);
-    g_pal.accent = RGB(0x2f, 0x7c, 0xff);
-    g_pal.shadow = RGB(0x8f, 0xb4, 0xd8);
-    g_pal.ntBg1 = RGB(0xee, 0xf6, 0xff);
-    g_pal.ntBg2 = RGB(0xdc, 0xec, 0xff);
+    g_pal.input = RGB(0xe9, 0xf1, 0xff);
+    g_pal.accent = RGB(0x1b, 0x5f, 0xd6);
+    g_pal.shadow = RGB(0x7f, 0xa8, 0xd4);
+    g_pal.ntBg1 = RGB(0xf2, 0xf7, 0xff);
+    g_pal.ntBg2 = RGB(0xd9, 0xe9, 0xff);
   } else {
     // Chrome scuro neutro, non blu: frame #202124, toolbar #35363a,
     // omnibox #202124, menu/card #292a2d, testo #e8eaed.
@@ -542,6 +563,7 @@ void RefreshPalette() {
     g_pal.ntBg1 = RGB(0x20, 0x21, 0x24);
     g_pal.ntBg2 = RGB(0x20, 0x21, 0x24);
   }
+  DeriveMaterialRoles();
 }
 // Colore opaco centrale Liquid Glass (4.1.0, fix barra nera screenshot
 // Valerio): l'EDIT Win32 e' un rettangolo opaco; se il suo bg e' pill
@@ -550,9 +572,10 @@ void RefreshPalette() {
 // centrale esatto (banda centrale piatta in PaintGlassInput), highlight
 // e rifrazione stanno sopra/sotto la banda, mai sotto l'EDIT.
 COLORREF LiquidEditColor(COLORREF base) {
-  COLORREF c = MixColor(base, g_pal.toolbar, g_pal.light ? 0.35 : 0.72);
-  c = MixColor(c, AccentColor(), g_pal.light ? 0.04 : 0.08);
-  return MixColor(c, RGB(255,255,255), g_pal.light ? 0.55 : 0.06);
+  // M3 filled text field: superficie tonale opaca, identica tra
+  // pillola e EDIT nativo (niente blocco azzurro/nero/striscia).
+  COLORREF c = MixColor(base, g_pal.surfaceContainerHigh, 0.55);
+  return MixColor(c, AccentColor(), g_pal.light ? 0.03 : 0.06);
 }
 COLORREF NewTabSearchBg() { return LiquidEditColor(g_pal.pill); }
 bool FontFamilyAvailable(const wchar_t* family) {
@@ -1201,6 +1224,7 @@ Json SettingsJson() {
   s.Set("bookmarksBar", Json::MakeBool(g_settings.bookmarksBar));
   s.Set("sidebarCompact", Json::MakeBool(g_settings.sidebarCompact));
   s.Set("liquidGlass401", Json::MakeBool(g_settings.liquidGlass401));
+  s.Set("material420", Json::MakeBool(g_settings.material420));
   s.Set("customSearch", Json::MakeStr(g_settings.customSearch));
   s.Set("secureDns", Json::MakeStr(g_settings.secureDns));
   s.Set("autofill", Json::MakeBool(g_settings.autofill));
@@ -3204,17 +3228,17 @@ void IconBug(HDC dc, RECT r, COLORREF c) {
   LineC(dc, cx, cy - S(3), cx, cy + S(8), g_pal.panel, 1);
 }
 void DrawSwitch(HDC dc, RECT r, bool on, bool enabled = true) {
-  COLORREF track = on ? AccentColor() : g_pal.hover;
+  COLORREF track = on ? AccentColor() : g_pal.surfaceContainerHigh;
   if (!enabled) track = g_pal.hover;
   RoundRectC(dc, r, (r.bottom - r.top) / 2, track,
-             on ? track : g_pal.border, 1);
+             on ? track : g_pal.outlineVariant, 1);
   int d = (r.bottom - r.top) - S(6);
   int x = on ? r.right - d - S(3) : r.left + S(3);
   RECT knob{x, r.top + S(3), x + d, r.top + S(3) + d};
   CircleC(dc, knob, on ? ContrastText(AccentColor()) : g_pal.muted);
 }
 void DrawCheckbox(HDC dc, RECT r, bool on) {
-  RoundRectC(dc, r, S(5), on ? g_pal.accent : g_pal.input, g_pal.border, 1);
+  RoundRectC(dc, r, S(7), on ? AccentColor() : g_pal.input, g_pal.outlineVariant, 1);
   if (on) {
     COLORREF c = g_pal.light ? RGB(255, 255, 255) : RGB(0x20, 0x21, 0x24);
     LineC(dc, r.left + S(3), (r.top + r.bottom) / 2,
@@ -5222,66 +5246,39 @@ void PaintAuroraBackdropRaw(HDC dc, RECT r, const RECT& dirty) {
            (LONG)(r.left + (b.x+b.rx)*w), (LONG)(r.top + (b.y+b.ry)*h)};
     if (RectsIntersect(e, dirty))
       CircleAlphaC(dc, e, AuroraColor(b.hue),
-                   g_pal.light ? b.a : (int)(b.a*0.82));
+                   g_pal.light ? (int)(b.a*0.62) : (int)(b.a*0.55));
   }
   // Velo neutro per contrasto testo sopra l'aurora.
   FillRectAlphaC(dc, in, g_pal.light ? RGB(255,255,255) : RGB(0,0,0),
-                 g_pal.light ? 72 : 58);
+                 g_pal.light ? 96 : 72);
 }
 void PaintLiquidGlass(HDC dc, RECT r, int radius, COLORREF base,
                       int alpha, bool strong) {
+  // Material 3 Expressive surface (4.2.0): tonal fill, state layer
+  // morbido, outline variant, raggi grandi/pill. Niente speculare o
+  // rifrazione Liquid Glass (niente striscia bianca). Nome storico
+  // mantenuto per non toccare hit/animazioni di tutti i caller.
   if (r.right <= r.left || r.bottom <= r.top) return;
-  radius = std::max(S(6), std::min(radius, (int)(r.bottom-r.top)/2));
-  MaskFillRect(dc, r, std::min(alpha, 228), radius);
-  bool small = (r.right - r.left) <= S(280) && (r.bottom - r.top) <= S(72);
-  if (small && !strong) {
-    // 4.1.3 fast-path pulsanti/schede: una superficie + bordo.
-    // Prima clip+gradiente+speculare+rifrazione+bordo per ogni
-    // controllo, a ogni frame hover/animazione.
-    COLORREF fill = MixColor(base, RGB(255,255,255), g_pal.light ? 0.18 : 0.08);
-    RoundRectAlphaC(dc, r, radius, fill, alpha,
-                    g_pal.light ? RGB(255,255,255) : g_pal.border, 1,
-                    g_pal.light ? 110 : 120);
-    return;
+  int h = (int)(r.bottom - r.top);
+  int expressive = h >= S(36) ? std::max(radius, std::min(h / 2, S(28)))
+                              : std::max(radius, std::min(h / 2, S(16)));
+  radius = std::max(S(6), std::min(expressive, h / 2));
+  MaskFillRect(dc, r, std::min(alpha, 242), radius);
+  COLORREF fill = MixColor(base, g_pal.surfaceContainerHigh,
+                           strong ? 0.18 : 0.10);
+  if (strong) fill = MixColor(fill, AccentColor(), g_pal.light ? 0.05 : 0.08);
+  RoundRectAlphaC(dc, r, radius, fill, alpha,
+                  strong ? MixColor(g_pal.outlineVariant, AccentColor(), 0.35)
+                         : g_pal.outlineVariant,
+                  1, strong ? 190 : 150);
+  if (h >= S(40)) {
+    RECT state = r;
+    InflateRect(&state, -S(2), -S(2));
+    state.bottom = r.top + std::max(S(10), h / 3);
+    RoundRectAlphaC(dc, state, std::max(0, radius - S(2)),
+                    g_pal.light ? RGB(255,255,255) : AccentColor(),
+                    g_pal.light ? 26 : 18);
   }
-  ShapeGraphics sg(dc);
-  if (!sg) {
-    RoundRectAlphaC(dc, r, radius, base, 255, g_pal.border, 1);
-    return;
-  }
-  Gdiplus::GraphicsState state = sg.g->Save();
-  Gdiplus::GraphicsPath clip;
-  AddRoundedPath(clip, Gdiplus::RectF((float)r.left,(float)r.top,
-      (float)(r.right-r.left),(float)(r.bottom-r.top)), (float)radius);
-  sg.g->SetClip(&clip, Gdiplus::CombineModeIntersect);
-  COLORREF top = MixColor(base, RGB(255,255,255), g_pal.light ? 0.34 : 0.20);
-  COLORREF bottom = MixColor(base, AuroraColor(1), g_pal.light ? 0.10 : 0.16);
-  Gdiplus::LinearGradientBrush grad(
-      Gdiplus::PointF((float)r.left,(float)r.top),
-      Gdiplus::PointF((float)r.left,(float)r.bottom),
-      GpColor(top, alpha), GpColor(bottom, std::max(120, alpha-28)));
-  sg.g->FillRectangle(&grad, (float)r.left,(float)r.top,
-                      (float)(r.right-r.left),(float)(r.bottom-r.top));
-  // 4.1.3: niente blob alpha extra nelle superfici grandi; aurora
-  // statica sotto + gradiente/speculare bastano e costano molto meno.
-  // Highlight speculare: fascia superiore morbida + linea di luce.
-  int hh = std::max(S(6), (int)((r.bottom-r.top)*0.46));
-  RECT spec{r.left+S(2), r.top+S(1), r.right-S(2), r.top+hh};
-  RoundRectAlphaC(dc, spec, std::max(0,radius-S(2)), RGB(255,255,255),
-                  g_pal.light ? 34 : 28);
-  // Linea di luce superiore sottile (resa pre-4.1.2 ripristinata,
-  // alpha bassa: niente striscia bianca dura).
-  LineC(dc, r.left + radius, r.top + 1, r.right - radius, r.top + 1,
-        RGB(255,255,255), 1);
-  // Rifrazione simulata: bordo interno offset verso il basso.
-  RECT refr = r; InflateRect(&refr, -S(2), -S(2)); OffsetRect(&refr, 0, S(1));
-  RoundRectAlphaC(dc, refr, std::max(0,radius-S(2)), AuroraColor(2), 0,
-                  AuroraColor(2), 1, g_pal.light ? 70 : 58);
-  sg.g->Restore(state);
-  // Bordo luminoso esterno.
-  RoundRectAlphaC(dc, r, radius, base, 0,
-                  g_pal.light ? RGB(255,255,255) : MixColor(g_pal.border, RGB(255,255,255), 0.35),
-                  1, g_pal.light ? 118 : 132);
 }
 void PaintGlassRect(HDC dc, RECT r, int radius, COLORREF base,
                     int alpha = 235) {
@@ -5292,14 +5289,15 @@ void PaintGlassRect(HDC dc, RECT r, int radius, COLORREF base,
 void PaintGlassInput(HDC dc, RECT r, int radius, COLORREF base,
                      bool focused) {
   COLORREF editBg = LiquidEditColor(base);
-  PaintLiquidGlass(dc, r, radius, base, 238, true);
+  radius = (int)(r.bottom - r.top) / 2;  // M3 search/address pill
+  PaintLiquidGlass(dc, r, radius, base, 248, focused);
   RECT edit = CenteredEditRect(r);
   RECT band{r.left+S(3), edit.top-S(1), r.right-S(3), edit.bottom+S(1)};
   // Banda EDIT arrotondata e fusa: niente strisce bianche sopra/sotto
   // (regressione 4.1.2) e niente barra nera.
   RoundRectAlphaC(dc, band, std::max(0, radius-S(4)), editBg, 255);
   RoundRectAlphaC(dc, r, radius, base, 0,
-                  focused ? AccentColor() : g_pal.border, focused ? 2 : 1,
+                  focused ? AccentColor() : g_pal.outlineVariant, focused ? 2 : 1,
                   focused ? 255 : 150);
 }
 void PaintMain(HDC paintDc, const RECT& dirty) {
@@ -5479,8 +5477,8 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
   {
     RECT ntb = NewTabButtonRect();
     if (RectsIntersect(ntb, dirty)) {
-      PaintLiquidGlass(dc, ntb, S(13),
-                       HitHovered("new-tab") ? g_pal.hover : g_pal.toolbar,
+      PaintLiquidGlass(dc, ntb, (int)(ntb.bottom-ntb.top)/2,
+                       HitHovered("new-tab") ? g_pal.secondaryContainer : g_pal.surfaceContainerHigh,
                        HitHovered("new-tab") ? 238 : 178);
       int cx = tg.compact ? (ntb.left + ntb.right) / 2 : ntb.left + S(19);
       int cy = (ntb.top + ntb.bottom) / 2;
@@ -5519,9 +5517,10 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
         int grow = (int)std::lround(EaseOut(g_hoverAnim) * S(2));
         InflateRect(&r, grow, std::max(0, grow - 1));
       }
-      PaintLiquidGlass(dc, r, S(13),
-                       isActive ? g_pal.tabActive : g_pal.tabHover,
-                       isActive ? 248 : hover ? 228 : 132, isActive);
+      PaintLiquidGlass(dc, r, (int)(r.bottom-r.top)/2,
+                       isActive ? g_pal.primaryContainer
+                                : hover ? g_pal.tabHover : g_pal.toolbar,
+                       isActive ? 255 : hover ? 242 : 150, isActive);
       if (isActive) {
         int barH = (int)std::lround((r.bottom - r.top - S(16)) *
                                     (0.35 + 0.65 * EaseOut(g_contentAnim)));
@@ -5572,7 +5571,7 @@ void PaintMain(HDC paintDc, const RECT& dirty) {
         TextC(dc, W(label),
               RECT{fav.right + S(9), r.top, t.closeRect.left - S(2),
                    r.bottom},
-              isActive ? g_pal.text : g_pal.muted, 13, FW_NORMAL);
+              isActive ? g_pal.onPrimaryContainer : g_pal.muted, 13, isActive ? FW_MEDIUM : FW_NORMAL);
         if (t.animW > S(24)) {
           bool closeHover = HitHovered("tab-close", t.id);
           if (closeHover) CircleC(dc, t.closeRect, g_pal.hover);
@@ -5706,7 +5705,8 @@ void PaintButton(HDC dc, RECT r, const std::wstring& label,
                  int64_t data = 0) {
   bool hover = enabled && HitHovered(id, data);
   COLORREF bg = primary ? AccentColor()
-                        : hover ? g_pal.hover : g_pal.panel;
+                        : hover ? g_pal.secondaryContainer
+                                : g_pal.surfaceContainerHigh;
   COLORREF fg = primary ? ContrastText(bg)
                         : danger ? (g_pal.light ? RGB(0xd9, 0x30, 0x25)
                                                 : RGB(0xf2, 0x8b, 0x82))
@@ -5916,14 +5916,14 @@ void PaintNewTab(HDC dc, RECT content) {
   search.bottom += rise;
   if (RectsIntersect(search, g_paintDirty)) {
     SoftShadow(dc, search, S(22), S(10), S(3), g_pal.light ? 42 : 70);
-    PaintGlassInput(dc, search, S(22), g_pal.pill,
+    PaintGlassInput(dc, search, (int)(search.bottom-search.top)/2, g_pal.pill,
                     g_focusedEdit == g_ntSearchEdit);
     IconSearch(dc, RECT{search.left + S(13), search.top + S(10),
                         search.left + S(41), search.bottom - S(10)},
                g_pal.muted);
     RECT engine{search.right - S(88), search.top + S(7),
                 search.right - S(8), search.bottom - S(7)};
-    PaintLiquidGlass(dc, engine, S(15), g_pal.hover, 232);
+    PaintLiquidGlass(dc, engine, (int)(engine.bottom-engine.top)/2, g_pal.secondaryContainer, 248, true);
     std::wstring engineName = g_settings.searchEngine == "bing" ? L"Bing"
         : g_settings.searchEngine == "duckduckgo" ? L"DuckDuckGo"
         : g_settings.searchEngine == "brave" ? L"Brave" : L"Google";
@@ -5961,13 +5961,13 @@ void PaintNewTab(HDC dc, RECT content) {
       bool isAdd = i == all.size();
       bool hover = HitHovered(isAdd ? "nt-add" : "nt-shortcut", (int64_t)i);
       int lift = hover ? -(int)std::lround(EaseOut(g_hoverAnim) * S(3)) : 0;
-      if (hover) PaintLiquidGlass(dc, tile, S(18), g_pal.hover, 220);
+      PaintLiquidGlass(dc, tile, S(28), hover ? g_pal.secondaryContainer : g_pal.surfaceContainer, hover ? 248 : 190, hover);
       RECT circle{cx, 0, cx, 0};
       circle = RECT{tile.left + (tileW - S(52)) / 2, tile.top + S(8) + lift,
                     tile.left + (tileW + S(52)) / 2,
                     tile.top + S(60) + lift};
       SoftShadow(dc, circle, S(16), S(8), S(2), g_pal.light ? 34 : 56);
-      PaintLiquidGlass(dc, circle, S(16), g_pal.card, 248, hover);
+      PaintLiquidGlass(dc, circle, S(20), hover ? g_pal.primaryContainer : g_pal.card, 255, hover);
       if (isAdd) {
         int ccx = (circle.left + circle.right) / 2;
         int ccy = (circle.top + circle.bottom) / 2;
@@ -11256,11 +11256,14 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
                                   LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
   int id = (int)ref;
   if (msg == WM_PAINT && (id == 1 || id == 2)) {
-    if (GetWindowTextLengthW(hwnd) == 0) {
-      DWORD selStart = 0, selEnd = 0;
-      SendMessageW(hwnd, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
-      if (selStart != selEnd) SendMessageW(hwnd, EM_SETSEL, 0, 0);
-    }
+    // 4.1.6 candidata: MAI mutare la selezione dentro WM_PAINT.
+    // EM_SETSEL durante il paint puo' invalidare/redraware il
+    // controllo in modo sincrono e innescare un ciclo paint ->
+    // selezione -> paint sul percorso del primo frame (sospetto
+    // regressione avvio 4.1.5, non provato). La selezione residua
+    // viene collassata fuori dal paint: SetControlText (svuotamento
+    // programmato), FocusEditEnd/RetryFocusEdit (focus/Ctrl+L) e il
+    // ramo in coda qui sotto (click/tasti/focus, solo se serve).
     LRESULT r = DefSubclassProc(hwnd, msg, wParam, lParam);
     if (GetWindowTextLengthW(hwnd) == 0) {
       HDC dc = GetDC(hwnd);
@@ -11418,12 +11421,19 @@ LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
     }
   }
   LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+  // 4.1.6 candidata: niente WM_MOUSEMOVE (4.1.5 invalidava e
+  // ridipingeva il campo a ogni movimento del mouse sul campo
+  // vuoto: tempesta di paint) e collasso solo se la selezione
+  // residua esiste davvero, con un solo repaint mirato.
   if ((id == 1 || id == 2) && GetWindowTextLengthW(hwnd) == 0 &&
       (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-       msg == WM_MOUSEMOVE || msg == WM_CHAR || msg == WM_KEYDOWN ||
-       msg == WM_SETFOCUS)) {
-    SendMessageW(hwnd, EM_SETSEL, 0, 0);
-    InvalidateRect(hwnd, nullptr, TRUE);
+       msg == WM_CHAR || msg == WM_KEYDOWN || msg == WM_SETFOCUS)) {
+    DWORD selStart = 0, selEnd = 0;
+    SendMessageW(hwnd, EM_GETSEL, (WPARAM)&selStart, (LPARAM)&selEnd);
+    if (selStart != selEnd) {
+      SendMessageW(hwnd, EM_SETSEL, 0, 0);
+      InvalidateRect(hwnd, nullptr, FALSE);
+    }
   }
   return result;
 }
@@ -11521,10 +11531,15 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wParam,
                              LPARAM lParam) {
   switch (msg) {
     case WM_PAINT: {
+      static bool firstOverlayPaint = true;
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
       PaintOverlay(dc, ps.rcPaint);
       EndPaint(hwnd, &ps);
+      if (firstOverlayPaint) {
+        firstOverlayPaint = false;
+        PerfMark("primo paint overlay");
+      }
       return 0;
     }
     case WM_ERASEBKGND:
@@ -12440,10 +12455,15 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       RetryFocusEdit((HWND)lParam, wParam != 0);
       return 0;
     case WM_PAINT: {
+      static bool firstMainPaint = true;
       PAINTSTRUCT ps;
       HDC dc = BeginPaint(hwnd, &ps);
       PaintMain(dc, ps.rcPaint);
       EndPaint(hwnd, &ps);
+      if (firstMainPaint) {
+        firstMainPaint = false;
+        PerfMark("primo paint finestra principale");
+      }
       return 0;
     }
     case WM_ERASEBKGND:

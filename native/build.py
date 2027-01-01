@@ -4,9 +4,10 @@ import base64, os, subprocess, sys, zipfile, shutil
 
 ROOT = os.path.expanduser('~/workspace/frabrowser')
 NATIVE = os.path.join(ROOT, 'native')
+CAND = os.path.expanduser('~/workspace/your_files')
 ZIG = os.path.expanduser('~/workspace/tools/zig/zig')
-OUT_ZIP = os.path.expanduser('~/workspace/your_files/FraBrowser-Windows.zip')
-DIST = os.path.join(ROOT, 'dist-native', 'FraBrowser')
+OUT_ZIP = os.path.join(CAND, 'FraBrowser-Windows.zip')
+DIST = os.path.join(ROOT, 'dist', 'FraBrowser')
 
 def embed(name, path):
     data = open(path, 'rb').read()
@@ -57,7 +58,7 @@ def main():
     print('embedded:', total)
 
     if os.path.isdir(DIST):
-        shutil.rmtree(os.path.dirname(DIST))
+        shutil.rmtree(DIST)
     os.makedirs(DIST)
     exe = os.path.join(DIST, 'FraBrowser.exe')
     cmd = [ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-O2', '-std=c++17',
@@ -77,7 +78,7 @@ def main():
         return 1
     print('exe bytes:', os.path.getsize(exe))
 
-    leggimi = r"""FraBrowser 4.1.5 (niente blocco azzurro, X ovunque)
+    leggimi = r"""FraBrowser 4.2.0 Material 3 Expressive (candidata: avvio da verificare sul Windows vero)
 
 1. Estrai tutto lo zip in una cartella.
 2. Apri FraBrowser.exe (exe singolo, niente Chromium incluso: usa il motore
@@ -86,6 +87,8 @@ def main():
 3. Se Windows SmartScreen avvisa: Ulteriori informazioni > Esegui comunque.
    Oppure aggiorna da Impostazioni > Informazioni e aggiornamenti.
 
+Novita 4.2.0: Material 3 Expressive UI su tutta l'interfaccia: superfici tonali chiare azzurro/bianco derivate dall'accento, sidebar Zen/navigation rail Material, schede pill con primary container evidente, barra indirizzi e ricerca pill, Nuova scheda espressiva (ora, ricerca, scorciatoie tonali, widget), menu/pannelli/modali/find/toast/menu scheda/Personalizza/Impostazioni con forme squircle/pill e X ovunque, icone vettoriali, animazioni spring visibili e fluide, hover/press, reduced motion rispettato. Include le difese avvio della candidata 4.1.6 (niente EM_SETSEL in WM_PAINT, niente repaint a ogni mouse sul campo vuoto, istanza singola senza finestra non esce in silenzio, log avvio per fasi): avvio NON ancora confermato sul Windows vero, log decisivo se non si apre. Default opaco, vero glass solo opt-in watchdog, funzioni/dati/cookie/login/profili/estensioni/Shields/updater/Setup/icona invariati.
+Novita 4.1.6 candidata (integrata): fix difensivo avvio (niente EM_SETSEL dentro WM_PAINT, niente repaint a ogni movimento mouse sul campo vuoto, istanza singola senza finestra non esce piu in silenzio) + log di avvio per fasi in %LOCALAPPDATA%\FraBrowser\log.txt. X, animazioni, profili/cookie/login/estensioni/Shields invariati. NON ancora provata sul Windows vero.
 Novita 4.1.5: barra indirizzi senza grande rettangolo azzurro sul placeholder: selezione residua dopo Ctrl+L/Nuova scheda collassata quando il campo e vuoto, placeholder intero leggibile, testo digitato visibile, selezione intenzionale URL normale. X di chiusura Liquid Glass visibile e funzionante (hit 36px) su menu, pannelli (Shields/sito/cronologia/preferiti/download/estensioni/profili), modali, find, toast, menu scheda e Personalizza, con animazione chiusura; Esc e click fuori restano. Animazioni/perf/icona/default opaco/vero glass opt-in watchdog/funzioni/dati/cookie/estensioni invariati.
 Novita 4.1.4: animazioni visibili davvero. Menu/pannelli/find/tab-menu/toast/modali/personalizza ora si muovono nel paint con slide+fade 160-280ms (prima cambiava solo la clip overlay: su Nuova scheda comparivano istantanei), sidebar compatta/espansa slide, entrance Nuova scheda/Impostazioni con stagger scorciatoie/widget, hover pulsanti/schede con crescita/lift, indicatore scheda attiva, tab nuova/chiusa e loading invariati. Dirty rect mirati, cache aurora, reduced motion rispettato, icona/default opaco/vero glass opt-in watchdog/funzioni/dati/cookie/estensioni invariati.
 Novita 4.1.3: performance e animazioni fluide. Aurora statica in cache bitmap, GDI+ bilanciato (niente HighQuality su ogni forma), fast-path glass per pulsanti/schede, ombre a 2 strati, niente repaint chrome intera per hover/KickAnim, tick animazione mirato a schede/caption, frame pacing ~60fps con delta clampato. Resa testo/striscia ripristinata pre-4.1.2 (niente tracking extra, banda EDIT arrotondata fusa), icona Task Manager corretta mantenuta. Default opaco visibile, vero glass opt-in watchdog, funzioni/dati/cookie/estensioni invariati.
@@ -531,7 +534,7 @@ Cookie/login, updater, RAM e velocita UI come 3.0.7.
         print('setup payload', name, size)
     with open(os.path.join(NATIVE, 'setup_payload.h'), 'w') as f:
         f.write('\n'.join(payload_parts) + '\n')
-    setup_exe = os.path.expanduser('~/workspace/your_files/FraBrowser-Setup.exe')
+    setup_exe = os.path.join(CAND, 'FraBrowser-Setup.exe')
     os.makedirs(os.path.dirname(setup_exe), exist_ok=True)
     cmd = [ZIG, 'c++', '-target', 'x86_64-windows-gnu', '-O2', '-std=c++17',
            '-I', NATIVE,
@@ -548,7 +551,6 @@ Cookie/login, updater, RAM e velocita UI come 3.0.7.
     if r.returncode != 0:
         print('SETUP BUILD FAILED', r.returncode)
         return 1
-    shutil.copyfile(setup_exe, os.path.join(ROOT, 'dist-native', 'FraBrowser-Setup.exe'))
     print('setup bytes:', os.path.getsize(setup_exe))
     with zipfile.ZipFile(OUT_ZIP) as z:
         bad = z.testzip()

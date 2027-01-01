@@ -1,4 +1,4 @@
-// FraBrowser 4.1.5 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
+// FraBrowser 4.2.0 - UI Zen-like nativa moderna Win32/GDI + WebView2 solo per le pagine web.
 // Nessun controller WebView2 per toolbar/menu/pannelli/Nuova scheda:
 // l'environment nasce alla prima navigazione web (o all'avvio se la
 // scheda iniziale e' una pagina), cosi' Nuova scheda resta leggerissima
@@ -56,7 +56,7 @@ __attribute__((section(".drectve"), used)) static const char kSubsystemDir[] =
 #include "zen_layout_logic.h"
 #include "liquid_glass_presenter.h"
 
-const char* const kAppVersion = "4.1.5";
+const char* const kAppVersion = "4.2.0";
 
 namespace {
 
@@ -675,6 +675,7 @@ struct Settings {
   bool bookmarksBar = false;
   bool sidebarCompact = false;  // 4.1.0 sidebar Zen compatta
   bool liquidGlass401 = false; // migrazione tema chiaro una tantum
+  bool material420 = false;    // migrazione Material Expressive una tantum
   std::string customSearch;  // template con %s
   std::string secureDns = "off";  // off/cloudflare/google/quad9
   bool autofill = false;
@@ -876,6 +877,22 @@ void LogLine(const std::string& msg) {
   }
 }
 void LogLineW(const std::wstring& msg) { LogLine(WideToUtf8(msg)); }
+// 4.2.0 candidata: se il processo muore prima della finestra, il
+// log deve dirlo. Registra codice/indirizzo/thread e lascia poi
+// proseguire la gestione normale di Windows (WER).
+LONG WINAPI StartupCrashFilter(EXCEPTION_POINTERS* ep) {
+  char buf[256];
+  DWORD code = ep && ep->ExceptionRecord
+                   ? ep->ExceptionRecord->ExceptionCode : 0;
+  void* addr = ep && ep->ExceptionRecord
+                   ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+  snprintf(buf, sizeof(buf),
+           "CRASH non gestito: codice=0x%08lX indirizzo=%p thread=%lu",
+           (unsigned long)code, addr,
+           (unsigned long)GetCurrentThreadId());
+  LogLine(buf);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
 
 // ------------------------------------------------- collegamenti Windows
 // Nome fisso "FraBrowser.lnk": la ricerca Start mostra FraBrowser, mai
@@ -1443,6 +1460,14 @@ void ApplySettingsJson(const Json& settings) {
   if (!g_settings.liquidGlass401) {
     if (!g_settings.customTheme) g_settings.theme = "light";
     g_settings.liquidGlass401 = true;
+  }
+  g_settings.material420 = settings.GetBool("material420", false);
+  // 4.2.0 Material 3 Expressive richiesto da Valerio: chiaro tonale
+  // una tantum per profilo, tema personalizzato rispettato; dopo la
+  // scelta tema resta dell'utente. Dati/cookie intatti.
+  if (!g_settings.material420) {
+    if (!g_settings.customTheme) g_settings.theme = "light";
+    g_settings.material420 = true;
   }
 }
 void ApplyWhitelistJson(const Json& arr) {
@@ -3059,7 +3084,7 @@ void ParseListLine(const std::string& raw, std::unordered_set<std::string>& set)
 }
 bool FetchList(const wchar_t* host, const wchar_t* path,
                std::unordered_set<std::string>& set, std::string& error) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.5", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) { error = "WinHTTP non disponibile"; return false; }
   WinHttpSetTimeouts(session, 20000, 20000, 20000, 20000);
@@ -3507,7 +3532,7 @@ HttpsResult HttpsRequest(const std::string& url, const wchar_t* method,
     return result;
   }
   HINTERNET session = WinHttpOpen(
-      L"FraBrowser/4.1.5 (+https://github.com/superonepro/FraBrowser)",
+      L"FraBrowser/4.2.0 (+https://github.com/superonepro/FraBrowser)",
       WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
       WINHTTP_NO_PROXY_BYPASS, 0);
   if (!session) {
@@ -5372,7 +5397,7 @@ CrxDownload DownloadCrxHttps(
       return result;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.1.5 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.2.0 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
@@ -6638,7 +6663,7 @@ bool FetchExtSearchHtml(const std::string& query, const std::string& lang,
       return false;
     }
     HINTERNET session = WinHttpOpen(
-        L"FraBrowser/4.1.5 (+https://github.com/superonepro/FraBrowser)",
+        L"FraBrowser/4.2.0 (+https://github.com/superonepro/FraBrowser)",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
         WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) { error = "WinHTTP non disponibile"; return false; }
@@ -7068,7 +7093,7 @@ bool AttemptInstall(const std::wstring& path, const char* label) {
   return r.exitCode == 0;
 }
 bool DownloadBootstrapper(const std::wstring& path) {
-  HINTERNET session = WinHttpOpen(L"FraBrowser/4.1.5",
+  HINTERNET session = WinHttpOpen(L"FraBrowser/4.2.0",
                                   WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME,
                                   WINHTTP_NO_PROXY_BYPASS, 0);
@@ -7468,7 +7493,11 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   {
     wchar_t exePath[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    SetUnhandledExceptionFilter(StartupCrashFilter);
     LogLine(std::string("=== FraBrowser ") + kAppVersion + " avvio ===");
+    LogLine(std::string("Fase avvio: start pid=") +
+            std::to_string((unsigned long)GetCurrentProcessId()) +
+            (isRelaunch ? " (relaunch post-update)" : ""));
     LogLineW(std::wstring(L"Exe: ") + exePath);
     LogLineW(L"BaseDir: " + g_baseDir);
   }
@@ -7506,6 +7535,34 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
       if (wait == WAIT_TIMEOUT && !isRelaunch) {
         HWND existing = FindWindowW(L"FraBrowserWindow", nullptr);
         if (!existing) existing = FindWindowW(L"FraBrowserBootstrap", nullptr);
+        // 4.2.0 candidata: un processo precedente puo' tenere il
+        // mutex senza aver mai mostrato la finestra (avvio appeso
+        // o invisibile). Prima ogni nuovo avvio usciva in silenzio
+        // con codice 0 anche senza finestra da portare davanti:
+        // "non si apre" per sempre. Ora: breve attesa per una
+        // finestra in creazione, poi messaggio esplicito con il
+        // percorso del log invece dell'uscita muta.
+        for (int i = 0; !existing && i < 50; ++i) {
+          Sleep(100);
+          existing = FindWindowW(L"FraBrowserWindow", nullptr);
+          if (!existing)
+            existing = FindWindowW(L"FraBrowserBootstrap", nullptr);
+        }
+        if (!existing) {
+          LogLine("Avvio bloccato: mutex istanza occupato ma nessuna "
+                  "finestra FraBrowser trovata dopo 5 s (processo "
+                  "precedente appeso/invisibile?). Esco con avviso.");
+          MessageBoxW(
+              nullptr,
+              L"FraBrowser risulta gia in esecuzione ma senza "
+              L"finestra visibile.\n\nApri Gestione attivita, "
+              L"termina FraBrowser.exe se presente, poi riapri "
+              L"FraBrowser.\n\nLog diagnostico:\n"
+              L"%LOCALAPPDATA%\\FraBrowser\\log.txt",
+              L"FraBrowser", MB_OK | MB_ICONWARNING);
+          CoUninitialize();
+          return 2;
+        }
         if (existing) {
           if (!g_externalUrl.empty()) {
             COPYDATASTRUCT cds{};
@@ -7525,6 +7582,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
       if (wait == WAIT_TIMEOUT)
         LogLine("Relaunch: mutex istanza ancora occupato dopo 30 s, "
                 "proseguo sullo stesso profilo con retry");
+      else
+        LogLine("Fase avvio: mutex istanza acquisito");
       (void)already;
     }
   }
@@ -7593,8 +7652,8 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   if (!loader) {
     LogLine("LoadLibrary loader fallita, GetLastError=" +
             std::to_string(GetLastError()) + ": provo nome versionato");
-    loaderPath = g_baseDir + L"\\WebView2Loader-4.1.5.dll";
-    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.1.5.dll");
+    loaderPath = g_baseDir + L"\\WebView2Loader-4.2.0.dll";
+    extractEmbedded(loaderPath, kLoaderDll, kLoaderDllSize, "WebView2Loader-4.2.0.dll");
     loader = LoadLibraryExW(
         loaderPath.c_str(), nullptr,
         LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -7659,7 +7718,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   g_hwnd = CreateWindowExW(trueGlass ? WS_EX_NOREDIRECTIONBITMAP : 0,
                            wc.lpszClassName, L"FraBrowser", style, x, y,
                            winW, winH, nullptr, nullptr, instance, nullptr);
-  if (!g_hwnd) { CoUninitialize(); return 1; }
+  if (!g_hwnd) {
+    LogLine("Fase avvio FALLITA: CreateWindowEx finestra principale, "
+            "GetLastError=" + std::to_string(GetLastError()));
+    CoUninitialize();
+    return 1;
+  }
+  LogLine(std::string("Fase avvio: finestra principale creata, "
+                      "trueGlass=") +
+          (trueGlass ? "si" : "no (shell opaca)"));
   if (wc.hIcon) SendMessageW(g_hwnd, WM_SETICON, ICON_BIG, (LPARAM)wc.hIcon);
   if (wc.hIconSm) SendMessageW(g_hwnd, WM_SETICON, ICON_SMALL, (LPARAM)wc.hIconSm);
   NativeCreateControls();
@@ -7671,10 +7738,14 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
     return 0;
   }
   PerfMark("controlli creati");
+  LogLine("Fase avvio: controlli creati, avvio browser");
   NativeStartBrowser();
+  LogLine("Fase avvio: browser avviato, mostro finestra");
   ShowWindow(g_hwnd, showCmd);
   UpdateWindow(g_hwnd);
   PerfMark("finestra UI nativa visibile");
+  LogLine(std::string("Fase avvio: finestra mostrata, visibile=") +
+          (IsWindowVisible(g_hwnd) ? "si" : "NO"));
   // Liste Shields: thread async, ma avviato dopo il prewarm per non
   // contendere CPU/disco con lo spawn del motore (builtin attivi).
   SetTimer(g_hwnd, TIMER_PREWARM, fbperf::kPrewarmDelayMs, nullptr);
@@ -7690,6 +7761,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR cmdLine, int showCmd) {
   SetTimer(g_hwnd, TIMER_UPDATE_FIRST, 20000, nullptr);
   SetTimer(g_hwnd, TIMER_LISTS, 6 * 60 * 60 * 1000, nullptr);
 
+  LogLine("Fase avvio: pronto, entro nel loop messaggi");
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
     TranslateMessage(&msg);
