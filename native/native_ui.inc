@@ -1,4 +1,4 @@
-// FraBrowser 4.2.1 - Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.2.2 - Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -19,6 +19,7 @@ constexpr UINT WM_APP_FAVICON = WM_APP + 40;
 constexpr UINT WM_APP_COMBO_RESTORE = WM_APP + 41;
 constexpr UINT WM_APP_FOCUS_EDIT = WM_APP + 42;
 constexpr UINT WM_APP_LAYOUT = WM_APP + 43;  // layout differito anti-ricorsione (4.2.1)
+constexpr UINT WM_APP_REFRESH_CONTROLS = WM_APP + 44;  // refresh combo/cue differito (4.2.2)
 constexpr UINT_PTR TIMER_ANIM = 100;
 constexpr UINT_PTR TIMER_SAVE = 101;
 constexpr UINT_PTR TIMER_DISCARD = 102;
@@ -8273,6 +8274,36 @@ void SetEditMargins(HWND h) {
     SendMessageW(h, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
                  MAKELPARAM(S(2), S(2)));
 }
+// 4.2.2 EMERGENZA AVVIO: log reale 4.2.1 = stack overflow dopo
+// EDIT/COMBOBOX creati, unico frame app = EditSubclassProc dopo
+// DefSubclassProc (RVA 0x113200 simbolizzato sull'exe pubblicato):
+// il controllo nativo rimanda un messaggio sincrono allo stesso
+// EDIT e la subclass rientra in loop. Guardia per (hwnd,msg):
+// rientro oltre 2 bypassa la subclass e chiama la proc originale
+// della classe (niente DefSubclassProc, niente ciclo), log una
+// tantum con msg/id cosi' il prossimo log nomina il messaggio.
+struct SubclassGuardEntry { HWND hwnd; UINT msg; int depth; };
+SubclassGuardEntry g_subclassGuard[64] = {};
+bool g_subclassGuardLogged = false;
+int SubclassGuardEnter(HWND hwnd, UINT msg) {
+  for (auto& e : g_subclassGuard)
+    if (e.hwnd == hwnd && e.msg == msg) return ++e.depth;
+  for (auto& e : g_subclassGuard)
+    if (!e.hwnd) { e = {hwnd, msg, 1}; return 1; }
+  return 1;
+}
+void SubclassGuardExit(HWND hwnd, UINT msg) {
+  for (auto& e : g_subclassGuard)
+    if (e.hwnd == hwnd && e.msg == msg) {
+      if (--e.depth <= 0) e = {};
+      return;
+    }
+}
+LRESULT CallOriginalClassProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+  WNDPROC orig = (WNDPROC)GetClassLongPtrW(hwnd, GCLP_WNDPROC);
+  if (orig) return CallWindowProcW(orig, hwnd, msg, w, l);
+  return DefWindowProcW(hwnd, msg, w, l);
+}
 HWND MakeEdit(HWND parent, const wchar_t* placeholder, int id,
               bool password = false) {
   // Niente WS_BORDER/WS_EX_CLIENTEDGE: il bordo lo disegna la pillola
@@ -8385,7 +8416,21 @@ void ExpandComboForDropdown(HWND h) {
   InvalidateRect(h, nullptr, TRUE);
 }
 LRESULT CALLBACK ComboSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
-                                   LPARAM lParam, UINT_PTR, DWORD_PTR) {
+                                   LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
+  int guardDepth = SubclassGuardEnter(hwnd, msg);
+  if (guardDepth > 2) {
+    if (!g_subclassGuardLogged) {
+      g_subclassGuardLogged = true;
+      LogLine("Guardia subclass COMBO: rientro msg=" + std::to_string(msg) +
+              " id=" + std::to_string((int)ref) +
+              " bypass proc originale (4.2.2)");
+    }
+    LRESULT bypass = CallOriginalClassProc(hwnd, msg, wParam, lParam);
+    SubclassGuardExit(hwnd, msg);
+    return bypass;
+  }
+  struct GuardScope { HWND h; UINT m; ~GuardScope() { SubclassGuardExit(h, m); } };
+  GuardScope guardScope{hwnd, msg};
   if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
     ExpandComboForDropdown(hwnd);
   } else if (msg == WM_KEYDOWN && wParam == VK_F4) {
@@ -8426,6 +8471,7 @@ void SetComboIndex(HWND h, int idx) {
 // i18n: voci combo e placeholder sono controlli nativi, non passano da
 // TextC: si ricostruiscono tradotti a ogni cambio lingua (e all'avvio).
 void RefreshComboItems() {
+  LogLine("Fase controlli: RefreshComboItems inizio");
   auto refill = [](HWND h, std::initializer_list<const wchar_t*> items) {
     if (!h) return;
     SendMessageW(h, CB_RESETCONTENT, 0, 0);
@@ -8457,6 +8503,7 @@ void RefreshComboItems() {
   refill(g_comboShieldsMode, {L"Standard", L"Aggressivo"});
   refill(g_comboPanelMode, {L"Standard", L"Aggressivo"});
   refill(g_comboReportType, {L"Bug", L"Idea / funzione", L"Altro"});
+  LogLine("Fase controlli: combo ricaricati");
   SetComboIndex(g_comboReportType, g_reportTypeIndex);
   auto cue = [](HWND h, const wchar_t* text) {
     if (!h) return;
@@ -8482,10 +8529,12 @@ void RefreshComboItems() {
   cue(g_reportTitleEdit, L"Es. La ricerca centrale non risponde");
   cue(g_reportDescEdit,
       L"Cosa succede? Cosa ti aspettavi? Passaggi per riprodurlo...");
+  LogLine("Fase controlli: cue banner aggiornati");
   for (HWND h : g_comboControls) {
     ConfigureCombo(h);
     InvalidateRect(h, nullptr, TRUE);
   }
+  LogLine("Fase controlli: RefreshComboItems fine");
 }
 void SyncCombos() {
   SetComboIndex(g_comboReportType, g_reportTypeIndex);
@@ -8667,10 +8716,13 @@ void NativeCreateControls() {
                                 {L"Bug", L"Idea / funzione", L"Altro"});
   LogLine("Fase controlli: EDIT e COMBOBOX creati (" +
           std::to_string(g_allControls.size()) + " controlli)");
-  RefreshComboItems();
-  LogLine("Fase controlli: voci combo aggiornate");
-  SyncCombos();
-  LogLine("Fase controlli: combo sincronizzati");
+  // 4.2.2: niente RefreshComboItems/SyncCombos sincroni qui: il
+  // crash 4.2.1 cadeva in questa finestra (dopo controlli creati,
+  // prima di "voci combo aggiornate"). Differiti in coda messaggi:
+  // girano dopo ShowWindow, a finestra viva; combo/cue restano
+  // quelli di MakeCombo/MakeEdit fino ad allora (identici in IT).
+  if (g_hwnd) PostMessageW(g_hwnd, WM_APP_REFRESH_CONTROLS, 0, 0);
+  LogLine("Fase controlli: refresh combo differito in coda");
   if (g_tooltip) SetLayeredWindowAttributes(g_tooltip, 0, 242, LWA_ALPHA);
   if (g_trueGlass) {
     bool attached = g_glassPresenter.Attach(g_hwnd, g_overlay);
@@ -11328,6 +11380,20 @@ bool HandleShortcutKey(WPARAM vk, bool ctrl, bool shift) {
 LRESULT CALLBACK EditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam,
                                   LPARAM lParam, UINT_PTR, DWORD_PTR ref) {
   int id = (int)ref;
+  int guardDepth = SubclassGuardEnter(hwnd, msg);
+  if (guardDepth > 2) {
+    if (!g_subclassGuardLogged) {
+      g_subclassGuardLogged = true;
+      LogLine("Guardia subclass EDIT: rientro msg=" + std::to_string(msg) +
+              " id=" + std::to_string(id) +
+              " bypass proc originale (4.2.2)");
+    }
+    LRESULT bypass = CallOriginalClassProc(hwnd, msg, wParam, lParam);
+    SubclassGuardExit(hwnd, msg);
+    return bypass;
+  }
+  struct GuardScope { HWND h; UINT m; ~GuardScope() { SubclassGuardExit(h, m); } };
+  GuardScope guardScope{hwnd, msg};
   if (msg == WM_PAINT && (id == 1 || id == 2)) {
     static int editPaintDepth = 0;
     if (editPaintDepth > 0) { ValidateRect(hwnd, nullptr); return 0; }
@@ -12697,6 +12763,12 @@ LRESULT NativeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
       SetBkColor(dc, bg);
       return (LRESULT)BrushC(bg);
     }
+    case WM_APP_REFRESH_CONTROLS:
+      LogLine("Fase controlli: refresh differito inizio");
+      RefreshComboItems();
+      SyncCombos();
+      LogLine("Fase controlli: refresh differito fine");
+      return 0;
     case WM_APP_LAYOUT:
       // Layout differito dalla guardia anti-ricorsione: eseguito
       // fuori dal rientro sincrono, una sola volta in coda.
