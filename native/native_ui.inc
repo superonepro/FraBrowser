@@ -1,4 +1,4 @@
-// FraBrowser 4.3.2 - VERA Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
+// FraBrowser 4.3.3 - VERA Material 3 Expressive UI Zen-like interamente nativa Win32/GDI+ AA.
 // Sidebar verticale glass, schede verticali, card web flottante,
 // menu, pannelli,
 // impostazioni, Nuova scheda, toast e modali sono disegnati dal processo
@@ -8518,21 +8518,35 @@ void NativeLayoutOverlayImpl() {
   // davvero. Prima ogni chiamata (ogni tick animazione, ogni
   // LayoutTabs) resettava regione e ridisegnava tutto l'overlay.
   static std::vector<RECT> lastRects;
+  // 4.3.3: la signature include il TIPO di ogni rettangolo, non
+  // solo la geometria. Nuova scheda (card nativa piena) e card web
+  // (soli ritagli angolari) hanno lo stesso RECT: confrontando solo
+  // i rettangoli il cambio NewTab->Web risultava "uguale" e la
+  // regione piena restava sopra la pagina caricata.
+  static std::vector<int> lastKinds;
+  static int lastRadius = -1;
   static int lastW = -1, lastH = -1;
   static bool lastVisible = false;
   static bool lastSet = false;
   RECT client = ClientRect(g_hwnd);
   bool needed = OverlayNeeded();
   std::vector<RECT> rects;
+  std::vector<int> kinds;  // 0 nativa, 1 card web, 2 pannello,
+                           // 3 menu, 4 menu scheda, 5 find,
+                           // 6 personalizza, 7 toast, 8 modale
+  auto pushRect = [&](RECT r, int kind) {
+    rects.push_back(r);
+    kinds.push_back(kind);
+  };
   if (needed) {
     UiTab* active = ActiveTab();
     if (active && active->kind != TabKind::Web) {
-      rects.push_back(ContentRectClient());
+      pushRect(ContentRectClient(), 0);
     } else {
       // 4.3.2: ritagli angolari card web (regione = card meno
       // rounded-rect, costruita sotto): overlay sempre presente
       // sopra pagina, ma solo ai 4 angoli di ogni card.
-      for (RECT card : WebCardRects()) rects.push_back(card);
+      for (RECT card : WebCardRects()) pushRect(card, 1);
       if (g_panelAnim > 0.001) {
         RECT pr = PanelRect();
         if (g_panelShown == PanelKind::Site) {
@@ -8546,43 +8560,45 @@ void NativeLayoutOverlayImpl() {
           int w = pr.right - pr.left;
           pr.left = pr.right - (int)std::lround(EaseOut(g_panelAnim) * w);
         }
-        rects.push_back(pr);
+        pushRect(pr, 2);
       }
       if (g_menuAnim > 0.001) {
         RECT mr = MenuRect();
         InflateRect(&mr, S(16), S(16));  // ombra: blur 10 + offset 3 + bordo
         int h = mr.bottom - mr.top;
         mr.bottom = mr.top + (int)std::lround(EaseOut(g_menuAnim) * h);
-        rects.push_back(mr);
+        pushRect(mr, 3);
       }
       if (g_tabMenuAnim > 0.001) {
         RECT tr = TabMenuRect();
         InflateRect(&tr, S(16), S(16));
-        rects.push_back(tr);
+        pushRect(tr, 4);
       }
       if (g_findAnim > 0.001) {
         RECT fr = FindRect();
         InflateRect(&fr, S(16), S(16));
-        rects.push_back(fr);
+        pushRect(fr, 5);
       }
       if (g_customizeAnim > 0.001) {
         RECT cr = CustomizeRect();
         InflateRect(&cr, S(16), S(16));
         int h = cr.bottom - cr.top;
         cr.top = cr.bottom - (int)std::lround(EaseOut(g_customizeAnim) * h);
-        rects.push_back(cr);
+        pushRect(cr, 6);
       }
       if (g_toastAnim > 0.001) {
         RECT tr = ToastRect();
         InflateRect(&tr, S(16), S(16));
         int h = tr.bottom - tr.top;
         tr.top = tr.bottom - (int)std::lround(EaseOut(g_toastAnim) * h);
-        rects.push_back(tr);
+        pushRect(tr, 7);
       }
-      if (g_modalAnim > 0.001) rects.push_back(ContentRectClient());
+      if (g_modalAnim > 0.001) pushRect(ContentRectClient(), 8);
     }
   }
-  bool sameRects = lastSet && rects.size() == lastRects.size();
+  int radiusNow = ZenLayout().radius;
+  bool sameRects = lastSet && rects.size() == lastRects.size() &&
+                   kinds == lastKinds && radiusNow == lastRadius;
   if (sameRects)
     for (size_t i = 0; i < rects.size(); ++i)
       if (!EqualRect(&rects[i], &lastRects[i])) sameRects = false;
@@ -8600,6 +8616,8 @@ void NativeLayoutOverlayImpl() {
   (void)prevW; (void)prevH;
   if (!needed) {
     lastRects.clear();
+    lastKinds.clear();
+    lastRadius = -1;
     lastVisible = false;
     if (!prevSet || prevVisible) ShowWindow(g_overlay, SW_HIDE);
     LayoutControls();
@@ -8607,15 +8625,13 @@ void NativeLayoutOverlayImpl() {
   }
   if (!sameRects) {
     HRGN region = CreateRectRgn(0, 0, 0, 0);
-    UiTab* act = ActiveTab();
-    bool nativeCard = act && act->kind != TabKind::Web;
-    RECT nativeContent = ContentRectClient();
-    std::vector<RECT> webCards = WebCardRects();
-    for (RECT r : rects) {
+    for (size_t i = 0; i < rects.size(); ++i) {
+      RECT r = rects[i];
       HRGN part;
-      bool webCard = false;
-      for (RECT card : webCards) if (EqualRect(&r, &card)) webCard = true;
-      if (webCard) {
+      // Tipo esplicito: mai dedurlo dall'uguaglianza dei RECT
+      // (card nativa, card web, modale e pannelli possono
+      // coincidere geometricamente, anche in split).
+      if (kinds[i] == 1) {
         // Solo fuori dal rounded-rect: i 4 ritagli d'angolo.
         int radius = ZenLayout().radius;
         part = CreateRectRgn(r.left, r.top, r.right, r.bottom);
@@ -8624,7 +8640,7 @@ void NativeLayoutOverlayImpl() {
                                           radius * 2);
         if (part && rounded) CombineRgn(part, part, rounded, RGN_DIFF);
         if (rounded) DeleteObject(rounded);
-      } else if (nativeCard && EqualRect(&r, &nativeContent)) {
+      } else if (kinds[i] == 0) {
         int radius = ZenLayout().radius;
         part = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1,
                                   radius * 2, radius * 2);
@@ -8637,6 +8653,8 @@ void NativeLayoutOverlayImpl() {
       }
     }
     lastRects = rects;
+    lastKinds = kinds;
+    lastRadius = radiusNow;
     SetWindowRgn(g_overlay, region, FALSE);
     // 3.4.2: invalidare subito le aree appena esposte dalla nuova
     // regione. Un'invalidazione fatta mentre l'area era fuori dalla
